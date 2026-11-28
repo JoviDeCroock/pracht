@@ -70,8 +70,8 @@ CLI (or a bare `vite build`) therefore builds no registration and warns.
 
 | List | Contents |
 | --- | --- |
-| `build` | Every file the client Vite manifest and the page CSS manifest name, plus everything else under `build.assetsDir` when it is not the output root. `.map` files excluded |
-| `files` | Files Vite copied from the public directory, minus `_headers`, `_redirects`, `_routes.json`, `_worker.js`, and dotfiles other than `.well-known` |
+| `build` | Build output **named with a content hash**: files the client Vite manifest and the page CSS manifest name, plus everything else under `build.assetsDir` when it is not the output root. `.map` files excluded |
+| `files` | Build output named without a content hash, and files Vite copied from the public directory, minus `_headers`, `_redirects`, `_routes.json`, `_worker.js`, and dotfiles other than `.well-known` |
 | `prerendered` | URLs of every prerendered page, SSG and ISG, including ISG pages a platform renders on demand |
 
 Everything else in the directory is deliberately in no list: route-state JSON,
@@ -83,9 +83,23 @@ the worker can compare them to `request.url` as strings. With a CDN base
 which `serveOffline()` drops (it only answers its own origin), and pages and
 the worker itself stay on the site root.
 
-`build` is not guaranteed to be content-hashed: a custom `entryFileNames`
-produces stable names. Nothing may assume a `build` URL is immutable — see
-"No reuse across builds".
+The two file lists are split by one property: whether a URL can ever serve
+different bytes. Only `build` may be taken from a cache. Which files are
+content-hashed is recorded, not guessed: `createHashedOutputPlugin()` runs in
+the client and the server build and, for every output, checks the file-name
+pattern that produced it (`entryFileNames`, `chunkFileNames`,
+`assetFileNames`, called when it is a function) for a `[hash]` placeholder and
+checks that the name fits the pattern, so a file emitted under a fixed name
+counts as unhashed. The CLI reads both sets through
+`api.pracht.hashedOutputFiles()`; a file in neither goes to `files`, and with
+a plugin that predates the tracking everything does.
+
+`pracht build` also warns when a client script or stylesheet is unhashed
+(`findUnhashedBuildFiles()`), worker or not: adapters send `/assets/` as
+immutable for a year, so browsers keep the old copy. It was a tophat of
+exactly that — a stable `assets/full.js`, immutable, two deploys — that showed
+the HTTP cache answering with the first build's bytes while the worker's cache
+for the second build held the second build's.
 
 ## Registration
 
@@ -104,6 +118,31 @@ carry a nonce.
 
 Registration waits for `load` and swallows a refused registration (private
 browsing, an insecure origin).
+
+### Versioned registration
+
+Updates do not wait for the browser to look for a new worker. Chromium put
+its navigation-triggered check off for as long as an older tab of the site
+stayed open, across several page loads (see "Removal"), and calling
+`update()` on every load would add a request for the worker script to each
+page view. Instead:
+
+- documents carry the build id (`<meta name="pracht-service-worker">`, set
+  through `setServiceWorkerRegisterEntryUrl(url, version)`), because the
+  document is what changes with every build — the client entry stays
+  byte-identical across builds that did not change it;
+- the registration code registers `service-worker.js?v=<build id>`, and reads
+  the installed worker's build id back from its script URL;
+- it registers only when the installed one is missing or older. A different
+  script URL for the same scope makes `register()` install the new worker at
+  once; the same URL is a no-op with no request.
+
+Build ids sort by time (`createBuildId()`), so a page from an older build — a
+stale document, a tab restored from history — leaves a newer worker alone
+rather than registering backwards. `getRegistration()` also answers with a
+parent scope's worker, so the code checks `registration.scope` before reading
+a version from it. The query string is never part of a cache key: the worker
+script is not in the lists.
 
 `pracht dev` never registers. When the app has a worker file, the dev server
 answers the worker URL with a script that retires a worker left by a
@@ -141,17 +180,18 @@ handled; an import inside an inline module script, or a chunk an island loads
 later, is not seen. It is a guard against build skew, not a proof that a page
 is complete offline.
 
-**No reuse across builds.** Each build's cache is filled from scratch. Build
-files are requested with `cache: "default"`, the way a `<script>` requests
-them, so an unchanged hashed file is answered by the HTTP cache without a
-request; public files and pages use `cache: "reload"`. Copying entries from
-the previous build's Cache Storage was tried and removed: it served the
-previous build's bytes for any `build` URL that kept its name.
+**Only content-hashed files come from a cache.** Each build's cache is filled
+from scratch. `build` is requested with `cache: "default"`, the way a
+`<script>` requests it, so an unchanged hashed file is answered by the HTTP
+cache without a request. `files` and pages use `cache: "reload"`. An unhashed
+file is never in `build` (see "The lists"), so no naming scheme can make the
+worker store a previous build's bytes.
 
-`cache: "no-cache"` for build files was also tried and removed. It is correct
-for every naming scheme, but the Node adapter sends no validators for
-`/assets/*`, so it re-downloaded the whole build on every deploy. The cost of
-`"default"` is the limit below.
+Two alternatives were tried and removed. Copying entries from the previous
+build's Cache Storage served stale bytes for any URL that kept its name.
+`cache: "no-cache"` for all build files is correct but re-downloaded the whole
+build on every deploy with the Node adapter, which sends no validators for
+`/assets/*`.
 
 **A host's rewrite is not a file.** A `200 text/html` answer for a URL with
 another extension than `.html` fails that download. A missing chunk answered
@@ -213,14 +253,6 @@ the option is one change. Nothing detects a file that was deleted without it.
 
 ## Known limits
 
-- A build file is as fresh as the HTTP cache says. With output names that
-  carry no content hash (a custom `entryFileNames`), a new worker can store
-  the previous build's copy of a file that is still fresh in the HTTP cache —
-  for a year under `/assets/`, which adapters mark immutable. Such a build is
-  already stale in every browser without a worker; the worker keeps it stale
-  until the next deploy. The precise fix is a digest per build file in the
-  lists (`fetch(url, { integrity })`, retried with `cache: "reload"`).
-
 - Client-side navigation needs route state from the server. Offline, the
   router's network-error path falls back to a document load, which the worker
   answers.
@@ -230,8 +262,7 @@ the option is one change. Nothing detects a file that was deleted without it.
   one build per process.
 - Deleting the worker file without `serviceWorker: "remove"` leaves installed
   workers running; nothing detects it.
-- Updates other than removal rely on the browser's own check, which Chromium
-  can defer while other tabs are open. The registration snippet does not call
-  `update()` on every load: it would add a request for the worker script to
-  each page view.
+- A tab that is never reloaded only gets a new worker from the browser's own
+  check. An app that registers the worker itself (`register: false`) does not
+  get the versioned registration and should call `registration.update()`.
 - The worker is not run in `pracht dev`.

@@ -101,6 +101,7 @@ import {
   createDevServiceWorkerMiddleware,
   createPlaceholderServiceWorkerModuleSource,
   createServiceWorkerBuild,
+  createHashedOutputPlugin,
   createServiceWorkerPageSource,
   createServiceWorkerRemoval,
   isServiceWorkerModule,
@@ -257,6 +258,7 @@ export function pracht(options: PrachtPluginOptions = {}): Plugin[] {
   let base = "/";
   let configuredBase: string | undefined;
   let resolvedConfig: ResolvedConfig | undefined;
+  const hashedOutputFiles = new Set<string>();
 
   const prachtApi = {
     llmsTxtEnabled: Boolean(resolved.llmsTxt),
@@ -269,6 +271,8 @@ export function pracht(options: PrachtPluginOptions = {}): Plugin[] {
       // What the app manifest says, read statically: `pracht verify` and the
       // dev banner fall back to it when the app graph cannot be resolved.
       manifestFacts: () => getAnalysisSession(resolved, root).manifest(),
+      // Files this build named with a content hash, relative to its output.
+      hashedOutputFiles: (): string[] => [...hashedOutputFiles],
       // The app's service worker build, or `null` when it has no worker.
       // `pracht build` runs it once the client output is complete.
       serviceWorker: (): ServiceWorkerBuild | null => {
@@ -1200,6 +1204,7 @@ export function pracht(options: PrachtPluginOptions = {}): Plugin[] {
     ...(edgeRuntimeSafetyPlugin ? [edgeRuntimeSafetyPlugin] : []),
     serverCssAssetsPlugin,
     createEnvSafetyPlugin(resolved.envSafety),
+    createHashedOutputPlugin(hashedOutputFiles),
   ];
 
   // Graph-only mode: the CLI's short-lived Vite server (`pracht inspect`,

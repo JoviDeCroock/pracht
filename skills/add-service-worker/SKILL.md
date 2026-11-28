@@ -41,6 +41,7 @@ pracht inspect routes --json   # render mode per route
 | A route is `ssr` or `spa` | Never stored. Offline it fails, or shows the fallback page |
 | Vite `base` is a path (`/docs/`) | The worker is `/docs/service-worker.js`; a `fallback` needs the base |
 | Vite `base` is a CDN URL | Build output is on another origin and is not precached; pages still are |
+| `pracht build` warns "no content hash in their name" | Restore `[hash]` in Vite's `entryFileNames`/`chunkFileNames`/`assetFileNames`. The worker re-downloads such files every build, but browsers without it keep old copies |
 | `public/service-worker.js` exists | The build fails. Move its logic into `src/service-worker.ts`, or keep it and set `serviceWorker: false` |
 | A hand-written worker is registered at another URL | Remove that `register()` call; the new registration replaces it for the same scope |
 
@@ -126,8 +127,9 @@ Ask which the app wants if the user has not said.
 
 The page-side code for the third row is on the docs page under "Change the
 worker over time". It runs in a client component or island, never in a loader.
-Browsers decide when to look for a new worker and can put it off while other
-tabs are open; `registration.update()` from a page checks at once.
+A new worker is installed by the first page of the new build a visitor loads:
+pages carry their build id and register the worker of their own build when the
+installed one is older. Nothing has to be added for that.
 
 Caches the app opens itself (`caches.open("app-data")`) are not pracht's: name
 them with `manifest.version` and delete the old ones in an `activate` listener.

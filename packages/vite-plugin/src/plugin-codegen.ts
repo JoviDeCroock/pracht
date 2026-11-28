@@ -1,3 +1,4 @@
+import { serviceWorkerPageMode } from "./plugin-service-worker.ts";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { SERVER_ENTRY_CONTRACT } from "@pracht/core/adapter";
@@ -733,7 +734,13 @@ export function createPrachtServerModuleSource(
     ...(clientBuild.serviceWorkerRegisterEntryUrl
       ? [
           "// Documents that load no client entry register the service worker with this script.",
-          `setServiceWorkerRegisterEntryUrl(${JSON.stringify(clientBuild.serviceWorkerRegisterEntryUrl)});`,
+          // Pages that register a worker also carry the build id, so one from
+          // a newer build installs that build's worker when it loads.
+          `setServiceWorkerRegisterEntryUrl(${JSON.stringify(clientBuild.serviceWorkerRegisterEntryUrl)}${
+            serviceWorkerPageMode(resolved, buildOptions.root ?? process.cwd()) === "register"
+              ? `, ${JSON.stringify(buildId)}`
+              : ""
+          });`,
           "",
         ]
       : []),

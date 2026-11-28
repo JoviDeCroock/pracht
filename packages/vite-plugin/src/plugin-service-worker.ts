@@ -19,6 +19,9 @@ const DEFAULT_SERVICE_WORKER_FILES = [
   "/src/service-worker.mjs",
 ];
 
+/** Mirrors `SERVICE_WORKER_VERSION_META` in `@pracht/core`'s document renderer. */
+const SERVICE_WORKER_VERSION_META = "pracht-service-worker";
+
 const STYLESHEET_IMPORT = /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss|sss)(?:$|\?)/;
 
 export function isServiceWorkerModule(id: string): boolean {
@@ -134,11 +137,27 @@ export function createServiceWorkerPageSource(
       "}",
     ];
   }
+  // The document carries its build id; the worker's URL carries the build id
+  // it was registered with. A page from a newer build registers the URL of
+  // its own build, which installs that worker now. Build ids sort by time, so
+  // a page from an older build (a stale document, a tab restored from
+  // history) leaves a newer worker alone, and a page from the same build
+  // costs nothing.
   return [
     'if ("serviceWorker" in navigator) {',
-    `  const registerPrachtServiceWorker = () => navigator.serviceWorker.register(${JSON.stringify(serviceWorkerUrl(base))}).catch(() => {});`,
-    '  if (document.readyState === "complete") registerPrachtServiceWorker();',
-    '  else addEventListener("load", registerPrachtServiceWorker, { once: true });',
+    "  const registerPrachtServiceWorker = async () => {",
+    `    const version = document.querySelector('meta[name="${SERVICE_WORKER_VERSION_META}"]')?.content;`,
+    `    const scope = new URL(${JSON.stringify(serviceWorkerScope(base))}, location.href).href;`,
+    "    const registration = await navigator.serviceWorker.getRegistration(scope);",
+    "    // getRegistration() also answers with a worker of a parent scope: not ours.",
+    "    const worker = registration && registration.scope === scope && (registration.installing || registration.waiting || registration.active);",
+    '    const installed = worker && new URL(worker.scriptURL).searchParams.get("v");',
+    "    if (version && installed && installed >= version) return;",
+    `    await navigator.serviceWorker.register(${JSON.stringify(serviceWorkerUrl(base))} + (version ? "?v=" + encodeURIComponent(version) : ""));`,
+    "  };",
+    "  const startPrachtServiceWorker = () => registerPrachtServiceWorker().catch(() => {});",
+    '  if (document.readyState === "complete") startPrachtServiceWorker();',
+    '  else addEventListener("load", startPrachtServiceWorker, { once: true });',
     "}",
   ];
 }
@@ -383,5 +402,57 @@ export function createDevServiceWorkerMiddleware(base: string): Connect.NextHand
     res.setHeader("content-type", "text/javascript; charset=utf-8");
     res.setHeader("cache-control", "no-store");
     res.end(req.method === "HEAD" ? undefined : source);
+  };
+}
+
+/**
+ * Whether `fileName` was produced by a file-name pattern that puts a content
+ * hash in it: the pattern has a `[hash]` placeholder, and the name fits the
+ * pattern (a file emitted under an explicit name fits none).
+ */
+function isContentHashed(fileName: string, pattern: unknown): boolean {
+  if (typeof pattern !== "string" || !/\[hash(?::\d+)?\]/.test(pattern)) return false;
+  const shape = pattern
+    .split(/(\[[a-z]+(?::\d+)?\])/i)
+    .map((part) => {
+      if (/^\[hash(?::\d+)?\]$/i.test(part)) return "[A-Za-z0-9_-]+";
+      if (/^\[extname\]$/i.test(part)) return "(?:\\.[^./]+)?";
+      if (/^\[[a-z]+(?::\d+)?\]$/i.test(part)) return ".+";
+      return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    })
+    .join("");
+  return new RegExp(`^${shape}$`).test(fileName);
+}
+
+/**
+ * Records which files a build named with a content hash. Everything pracht
+ * does with "this URL never changes what it serves" — the service worker
+ * taking a file from the HTTP cache, adapters marking `/assets/` immutable —
+ * is only true of these.
+ */
+export function createHashedOutputPlugin(hashed: Set<string>): Plugin {
+  return {
+    name: "pracht:hashed-output",
+    apply: "build",
+    enforce: "post",
+    generateBundle(outputOptions, bundle) {
+      for (const output of Object.values(bundle)) {
+        const pattern =
+          output.type === "chunk"
+            ? output.isEntry
+              ? outputOptions.entryFileNames
+              : outputOptions.chunkFileNames
+            : outputOptions.assetFileNames;
+        let resolved: unknown = pattern;
+        if (typeof pattern === "function") {
+          try {
+            resolved = (pattern as (info: unknown) => unknown)(output);
+          } catch {
+            resolved = undefined;
+          }
+        }
+        if (isContentHashed(output.fileName, resolved)) hashed.add(output.fileName);
+      }
+    },
   };
 }

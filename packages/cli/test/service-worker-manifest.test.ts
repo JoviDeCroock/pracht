@@ -4,7 +4,10 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { collectServiceWorkerManifest } from "../src/service-worker-manifest.ts";
+import {
+  collectServiceWorkerManifest,
+  findUnhashedBuildFiles,
+} from "../src/service-worker-manifest.ts";
 
 let clientDir: string;
 
@@ -12,6 +15,7 @@ function writeFile(path: string, content = "x"): void {
   const file = join(clientDir, path);
   mkdirSync(join(file, ".."), { recursive: true });
   writeFileSync(file, content);
+  written.push(path);
 }
 
 function collect(overrides: Partial<Parameters<typeof collectServiceWorkerManifest>[0]> = {}) {
@@ -23,11 +27,20 @@ function collect(overrides: Partial<Parameters<typeof collectServiceWorkerManife
     trailingSlash: "ignore",
     pages: [],
     version: "build-1",
+    // Tests write hashed names unless they say otherwise.
+    hashedFiles: listHashed(),
     ...overrides,
   });
 }
 
+/** Every file written so far whose name carries a `-abc` style hash. */
+const written: string[] = [];
+function listHashed(): string[] {
+  return written.filter((file) => /-abc\.[a-z]+$/.test(file));
+}
+
 beforeEach(() => {
+  written.length = 0;
   clientDir = mkdtempSync(join(tmpdir(), "pracht-sw-manifest-"));
 });
 
@@ -58,13 +71,35 @@ describe("collectServiceWorkerManifest", () => {
     });
   });
 
-  it("lists output the Vite manifest names even outside the assets directory", () => {
-    writeFile("bundles/client.js");
+  it("lists hashed output the Vite manifest names even outside the assets directory", () => {
+    writeFile("bundles/client-abc.js");
     writeFile(
       ".vite/manifest.json",
-      JSON.stringify({ "virtual:pracht/client": { file: "bundles/client.js", css: [] } }),
+      JSON.stringify({ "virtual:pracht/client": { file: "bundles/client-abc.js", css: [] } }),
     );
-    expect(collect().build).toEqual(["/bundles/client.js"]);
+    expect(collect().build).toEqual(["/bundles/client-abc.js"]);
+  });
+
+  it("never lists build output without a content hash as immutable", () => {
+    writeFile("assets/client.js");
+    writeFile("assets/vendor-abc.js");
+    writeFile("robots.txt");
+    writeFile(
+      ".vite/manifest.json",
+      JSON.stringify({
+        entry: { file: "assets/client.js", imports: ["vendor"] },
+        vendor: { file: "assets/vendor-abc.js" },
+      }),
+    );
+
+    // `files` is fetched afresh for every build; `build` may come from the HTTP cache.
+    expect(collect({ publicFiles: ["robots.txt"] })).toMatchObject({
+      build: ["/assets/vendor-abc.js"],
+      files: ["/assets/client.js", "/robots.txt"],
+    });
+    expect(findUnhashedBuildFiles(clientDir, listHashed())).toEqual(["assets/client.js"]);
+    // A plugin that predates the tracking names nothing: nothing is trusted.
+    expect(collect({ hashedFiles: [] }).build).toEqual([]);
   });
 
   it("lists what the build names, and nothing else, when assets go to the output root", () => {
@@ -82,6 +117,7 @@ describe("collectServiceWorkerManifest", () => {
         trailingSlash: "ignore",
         pages: [],
         version: "build-1",
+        hashedFiles: ["client-abc.js", "static-page-abc.css"],
       },
       // The client manifest plus the stylesheet the server build wrote.
       ["client-abc.js", "static-page-abc.css"],

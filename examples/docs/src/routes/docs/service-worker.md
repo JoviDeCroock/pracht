@@ -81,8 +81,8 @@ serveOffline({
 | --- | --- |
 | `version` | The build id. Different for every build |
 | `base` | The directory the worker is served from, such as `"/"` or `"/docs/"` |
-| `build` | URLs of the build's scripts, stylesheets, and imported assets |
-| `files` | URLs of the files in `public/` |
+| `build` | URLs of the build's scripts, stylesheets, and imported assets: every one has a content hash in its name |
+| `files` | URLs of the files in `public/`, and of any build output named without a content hash |
 | `prerendered` | URLs of the SSG and ISG pages |
 
 Every URL carries the deploy base. Host configuration files such as `_headers` and `_redirects`, and dotfiles other than `.well-known`, are left out of `files`.
@@ -132,7 +132,7 @@ pracht({
 | Option | Default | Description |
 | --- | --- | --- |
 | `serviceWorker.file` | `"/src/service-worker.ts"` | The worker's source. Also found as `.js`, `.mts`, or `.mjs` |
-| `serviceWorker.register` | `true` | Register the worker from every page. Set `false` and call `navigator.serviceWorker.register()` yourself, for example to show an "update available" prompt |
+| `serviceWorker.register` | `true` | Register the worker from every page. Set `false` to call `navigator.serviceWorker.register()` yourself; call `registration.update()` on page load too, because a browser can put off its own check while other tabs are open |
 | `serviceWorker: false` | | Ignore the file and build no worker |
 | `serviceWorker: "remove"` | | Build a worker that unregisters itself. See [Remove the worker](#remove-the-worker) |
 
@@ -150,9 +150,11 @@ What you choose is when open tabs switch to the new worker:
 | Take over at once | The new worker replaces the old one in open tabs as soon as it has installed |
 | Ask the visitor | The new worker waits until the page tells it to switch, for example from an "Update available" button |
 
-Installing a new build downloads only the files that changed. Unchanged ones have the same hashed URL and come from the browser's HTTP cache.
+Installing a new build downloads only the files that changed. Unchanged ones have the same hashed URL and come from the browser's HTTP cache. A file whose name has no content hash, such as one in `public/`, is never taken from that cache: the worker downloads it again for every build.
 
-The browser decides when to look for a new worker: when a page of the site loads, and at least once a day. It can put the check off while other tabs of the site are open. Call `registration.update()` from a page to check now.
+A new worker is installed by the first page of the new build a visitor loads. Each page carries its build id, and registers the worker of its own build when the installed one is older. A page from the same build does nothing, so there is no extra request per page view. A tab that is never reloaded gets the new worker when the browser next checks on its own, at least once a day.
+
+`pracht build` warns when a script or stylesheet is named without a content hash, which happens when Vite's `entryFileNames`, `chunkFileNames`, or `assetFileNames` drop `[hash]`. The worker handles those files, but browsers without one keep an old copy for as long as the host lets them cache it.
 
 ### Take over at once
 

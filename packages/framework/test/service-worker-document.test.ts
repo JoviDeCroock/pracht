@@ -32,4 +32,17 @@ describe("service worker registration in documents", () => {
     const html = buildHtmlDocument({ head: {}, body: "", clientEntryUrl: "/assets/client.js" });
     expect(html).not.toContain(registerTag);
   });
+
+  it("carries the build id when pages register the worker, so a newer page can install it", () => {
+    setServiceWorkerRegisterEntryUrl(REGISTER_URL, "mx06fzq6-8d1ddb552e0d");
+    const tag = '<meta name="pracht-service-worker" content="mx06fzq6-8d1ddb552e0d">';
+    expect(buildHtmlDocument({ head: {}, body: "" })).toContain(tag);
+    expect(
+      buildHtmlDocument({ head: {}, body: "", clientEntryUrl: "/assets/client.js" }),
+    ).toContain(tag);
+
+    // A worker that is being removed: the script, but nothing to compare.
+    setServiceWorkerRegisterEntryUrl(REGISTER_URL);
+    expect(buildHtmlDocument({ head: {}, body: "" })).not.toContain("pracht-service-worker");
+  });
 });

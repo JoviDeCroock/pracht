@@ -70,6 +70,7 @@ import {
 } from "../markdown-files.js";
 import {
   collectServiceWorkerManifest,
+  findUnhashedBuildFiles,
   readClientManifestFiles,
   type ServiceWorkerBuild,
 } from "../service-worker-manifest.js";
@@ -581,6 +582,18 @@ function findServiceWorkerBuild(plugins: readonly Plugin[]): ServiceWorkerBuild 
   return typeof serviceWorker === "function" ? serviceWorker() : null;
 }
 
+/**
+ * Reads the files a build named with a content hash, once that build has run.
+ * Absent on a plugin that predates the tracking.
+ */
+function findHashedOutputFiles(plugins: readonly Plugin[]): (() => string[]) | undefined {
+  const prachtPlugin = plugins.find((plugin) => plugin.name === "pracht");
+  const read = (
+    prachtPlugin?.api as { pracht?: { hashedOutputFiles?: () => string[] } } | undefined
+  )?.pracht?.hashedOutputFiles;
+  return typeof read === "function" ? read : undefined;
+}
+
 /** The adapter `pracht()` was configured with, from its plugin metadata. */
 function findBuildAdapter(plugins: readonly Plugin[]): BuildAdapter | undefined {
   const prachtPlugin = plugins.find((plugin) => plugin.name === "pracht");
@@ -648,12 +661,15 @@ async function runBuildSteps(
   // Resolved against the client build's config: the worker is browser code,
   // and it is bundled with that build's aliases, defines, and target.
   let serviceWorkerBuild: ServiceWorkerBuild | null = null;
+  let readClientHashedFiles: (() => string[]) | undefined;
+  let readServerHashedFiles: (() => string[]) | undefined;
   const capturePublicDir: Plugin = {
     name: "pracht:capture-public-dir",
     configResolved(config) {
       publicDir = config.publicDir;
       assetsDir = config.build.assetsDir;
       serviceWorkerBuild = findServiceWorkerBuild(config.plugins);
+      readClientHashedFiles = findHashedOutputFiles(config.plugins);
     },
   };
   // The adapter instance that generated the server entry: a config that
@@ -664,6 +680,7 @@ async function runBuildSteps(
     name: "pracht:capture-server-adapter",
     configResolved(config) {
       buildAdapter = findBuildAdapter(config.plugins);
+      readServerHashedFiles = findHashedOutputFiles(config.plugins);
     },
   };
 
@@ -1250,6 +1267,27 @@ async function runBuildSteps(
       );
     }
 
+    // Both builds wrote into dist/client: the server build adds the assets of
+    // routes that ship no JavaScript.
+    const hashedFiles =
+      readClientHashedFiles === undefined
+        ? null
+        : [...readClientHashedFiles(), ...(readServerHashedFiles?.() ?? [])];
+    const unhashedBuildFiles =
+      hashedFiles === null || isStaticExport ? [] : findUnhashedBuildFiles(clientDir, hashedFiles);
+    if (unhashedBuildFiles.length > 0) {
+      const shown = unhashedBuildFiles.slice(0, 3).join(", ");
+      const more =
+        unhashedBuildFiles.length > 3 ? `, and ${unhashedBuildFiles.length - 3} more` : "";
+      reportBuildWarning(
+        `\n  Warning: ${unhashedBuildFiles.length} build file(s) have no content hash in their name ` +
+          `(${shown}${more}). pracht's server adapters send /assets/ with \`Cache-Control: public, ` +
+          "max-age=31536000, immutable`, so browsers keep serving an old copy after a deploy. Keep " +
+          "`[hash]` in Vite's `entryFileNames`, `chunkFileNames`, and `assetFileNames`.\n",
+        analyzeJson,
+      );
+    }
+
     // Last of the client output, so the lists it bakes in describe a finished
     // dist/client — and before the adapter copies that directory anywhere.
     if (serviceWorkerBuild !== null) {
@@ -1283,6 +1321,7 @@ async function runBuildSteps(
             // This run's id, not the server entry's: a second build in one
             // process re-imports a cached entry that still carries the first.
             version: requestedBuildId,
+            hashedFiles: hashedFiles ?? [],
           },
           [...readClientManifestFiles(clientDir), ...serverEmittedCss],
         );

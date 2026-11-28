@@ -1,4 +1,5 @@
 let registerEntryUrl: string | undefined;
+let buildVersion: string | undefined;
 
 /**
  * URL of the standalone script that registers the app's service worker.
@@ -12,9 +13,25 @@ let registerEntryUrl: string | undefined;
  *
  * @internal
  */
-export function setServiceWorkerRegisterEntryUrl(url: string | undefined): void {
+export function setServiceWorkerRegisterEntryUrl(url: string | undefined, version?: string): void {
   registerEntryUrl = url ?? undefined;
+  buildVersion = version;
 }
+
+/**
+ * The build id documents carry for the registration code to compare against
+ * the installed worker's: a page from a newer build installs that build's
+ * worker when it loads, instead of waiting for the browser to look for one.
+ * Unset for apps without a worker and for a worker that is being removed.
+ *
+ * @internal
+ */
+export function getServiceWorkerVersion(): string | undefined {
+  return buildVersion;
+}
+
+/** `<meta name>` of the build id above. */
+export const SERVICE_WORKER_VERSION_META = "pracht-service-worker";
 
 /** @internal */
 export function getServiceWorkerRegisterEntryUrl(): string | undefined {

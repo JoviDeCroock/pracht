@@ -35,6 +35,11 @@ export interface ServiceWorkerManifestInput {
   pages: readonly string[];
   /** The build id. */
   version: string;
+  /**
+   * Files the client and server builds named with a content hash, relative to
+   * the client output. A build file that is not among them goes to `files`.
+   */
+  hashedFiles: readonly string[];
 }
 
 /**
@@ -116,19 +121,25 @@ export function readClientManifestFiles(clientDir: string): string[] {
 /**
  * Sort the finished client output into the lists the worker receives.
  *
- * `build` is what Vite emitted: everything in its manifest,
- * and everything else in the assets directory (the server build writes the
- * stylesheets of routes that ship no JavaScript there). `files` is what came
- * from the public directory. Prerendered documents are listed by URL in
- * `prerendered`, and whatever is left — route state, Markdown, manifests the
- * adapters read — is not something a worker should hold for every visitor.
+ * The two file lists are split by one property: whether a URL can ever serve
+ * different bytes. `build` is build output named with a content hash, which a
+ * worker may take from the HTTP cache. `files` is everything else it should
+ * hold — the public directory, and build output named without a hash — which
+ * it downloads afresh for every build.
+ *
+ * Build output is everything in the client Vite manifest and the page CSS
+ * manifest, plus everything else in the assets directory. Prerendered
+ * documents are listed by URL in `prerendered`, and whatever is left — route
+ * state, Markdown, manifests the adapters read — is not something a worker
+ * should hold for every visitor.
  */
 export function collectServiceWorkerManifest(
   input: ServiceWorkerManifestInput,
   manifestFiles: readonly string[] = readClientManifestFiles(input.clientDir),
 ): ServiceWorkerManifest {
   const publicFiles = new Set(input.publicFiles);
-  const hashed = new Set(manifestFiles);
+  const built = new Set(manifestFiles);
+  const hashed = new Set(input.hashedFiles);
   // An empty assets directory is the output root, where "everything else in
   // it" would be the whole site; the manifests alone decide then.
   const assetsDir = input.assetsDir.replace(/^\/+|\/+$/g, "");
@@ -140,8 +151,8 @@ export function collectServiceWorkerManifest(
     if (file.endsWith(".map")) continue;
     if (publicFiles.has(file)) {
       if (isServedPublicFile(file)) files.push(withBase(input.base, file));
-    } else if (hashed.has(file) || (assetsPrefix !== null && file.startsWith(assetsPrefix))) {
-      build.push(withBase(input.base, file));
+    } else if (built.has(file) || (assetsPrefix !== null && file.startsWith(assetsPrefix))) {
+      (hashed.has(file) ? build : files).push(withBase(input.base, file));
     }
   }
 
@@ -149,5 +160,20 @@ export function collectServiceWorkerManifest(
     ...new Set(input.pages.map((path) => pageUrl(input.base, path, input.trailingSlash))),
   ].sort();
 
-  return { version: input.version, build, files, prerendered };
+  return { version: input.version, build, files: files.sort(), prerendered };
+}
+
+/**
+ * Scripts and stylesheets the client build wrote without a content hash in
+ * their name. Adapters serve `/assets/` as immutable for a year, so a browser
+ * that has one of these keeps it across deploys.
+ */
+export function findUnhashedBuildFiles(
+  clientDir: string,
+  hashedFiles: readonly string[],
+): string[] {
+  const hashed = new Set(hashedFiles);
+  return readClientManifestFiles(clientDir)
+    .filter((file) => /\.(?:m?js|css)$/.test(file) && !hashed.has(file))
+    .sort();
 }

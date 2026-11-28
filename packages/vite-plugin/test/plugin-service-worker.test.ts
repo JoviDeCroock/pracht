@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { PRACHT_SERVICE_WORKER_ENV } from "@pracht/core/adapter";
-import { resolveConfig, type Plugin } from "vite";
+import { build as viteBuild, resolveConfig, type Plugin } from "vite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -15,6 +15,7 @@ import { createEnvSafetyPlugin } from "../src/env-safety.ts";
 import { resolveOptions } from "../src/plugin-options.ts";
 import {
   createDevServiceWorkerMiddleware,
+  createHashedOutputPlugin,
   createServiceWorkerBuild,
   createServiceWorkerPageSource,
   createServiceWorkerRemoval,
@@ -119,7 +120,15 @@ describe("service worker registration", () => {
       createPrachtClientModuleSource({}, { root, serviceWorkerRegister }),
       createPrachtIslandsClientModuleSource({}, { root, serviceWorkerRegister }),
     ]) {
-      expect(source).toContain('navigator.serviceWorker.register("/docs/service-worker.js")');
+      // The page's build id rides on the worker URL, so a page from a newer
+      // build installs that build's worker when it loads.
+      expect(source).toContain('meta[name="pracht-service-worker"]');
+      expect(source).toContain(
+        'navigator.serviceWorker.register("/docs/service-worker.js" + (version ? "?v="',
+      );
+      expect(source).toContain("installed >= version");
+      // A worker of a parent scope is another app's.
+      expect(source).toContain("registration.scope === scope");
     }
   });
 });
@@ -257,5 +266,53 @@ describe("createDevServiceWorkerMiddleware", () => {
   it("passes every other request on", () => {
     expect(request("/service-worker.js").passed).toBe(true);
     expect(request("/docs/service-worker.js", "POST").passed).toBe(true);
+  });
+});
+
+describe("createHashedOutputPlugin", () => {
+  async function hashedOutput(output: Record<string, unknown>): Promise<string[]> {
+    writeFile("src/entry.js", 'import "./style.css";\nimport("./lazy.js");\n');
+    writeFile("src/lazy.js", "console.log('lazy');\n");
+    writeFile("src/style.css", "body { color: red; }\n");
+    const hashed = new Set<string>();
+    await viteBuild({
+      root,
+      configFile: false,
+      logLevel: "silent",
+      plugins: [
+        createHashedOutputPlugin(hashed),
+        {
+          name: "explicit-name",
+          generateBundle() {
+            this.emitFile({ type: "asset", fileName: "assets/report.json", source: "{}" });
+          },
+        },
+      ],
+      build: {
+        outDir: join(root, "dist"),
+        rollupOptions: { input: join(root, "src/entry.js"), output },
+      },
+    });
+    return [...hashed].sort();
+  }
+
+  it("records the files Vite's default names put a content hash in", async () => {
+    const hashed = await hashedOutput({});
+    expect(hashed).toHaveLength(3);
+    expect(hashed.every((file) => /^assets\/(?:entry|lazy)-[\w-]+\.(?:js|css)$/.test(file))).toBe(
+      true,
+    );
+    // Emitted under a fixed name, which fits no hashed pattern.
+    expect(hashed).not.toContain("assets/report.json");
+  });
+
+  it("records nothing for a pattern without a hash", async () => {
+    const hashed = await hashedOutput({
+      entryFileNames: "assets/[name].js",
+      chunkFileNames: () => "assets/[name].js",
+    });
+    expect(hashed.filter((file) => file.endsWith(".js"))).toEqual([]);
+    // The stylesheet still follows the default asset pattern.
+    expect(hashed.filter((file) => file.endsWith(".css"))).toHaveLength(1);
   });
 });
