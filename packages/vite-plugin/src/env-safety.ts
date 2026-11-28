@@ -14,6 +14,9 @@ export {
 } from "@pracht/capabilities/static";
 export type { EnvLeakReference } from "@pracht/capabilities/static";
 
+/** The report the plugin writes into a client build's output. */
+export const ENV_SAFETY_REPORT_FILE = "_pracht/env-safety.json";
+
 /** Server-only core entry that must never resolve into client bundles. */
 export const SERVER_ENV_MODULE_ID = "@pracht/core/env/server";
 
@@ -75,7 +78,12 @@ function stripIdQuery(id: string): string {
  * non-public env vars and fails the build with the variable, chunk, and the
  * likely source module.
  */
-export function createEnvSafetyPlugin(envSafety: false | EnvSafetyOptions): Plugin {
+export function createEnvSafetyPlugin(
+  envSafety: false | EnvSafetyOptions,
+  // The service worker's build is checked like a client chunk, but the app's
+  // report was already written by the client build.
+  { report = true }: { report?: boolean } = {},
+): Plugin {
   const allow = new Set(envSafety === false ? [] : (envSafety.allow ?? []));
   // moduleId (query-stripped) → env references found in its transformed
   // source. Bundlers rewrite `process.env.X` in client output (rolldown emits
@@ -157,8 +165,9 @@ export function createEnvSafetyPlugin(envSafety: false | EnvSafetyOptions): Plug
         this.error(formatEnvLeakError(problems));
       }
 
+      if (!report) return;
       this.emitFile({
-        fileName: "_pracht/env-safety.json",
+        fileName: ENV_SAFETY_REPORT_FILE,
         source: JSON.stringify(
           { findings: problems, version: 1 } satisfies EnvSafetyReport,
           null,

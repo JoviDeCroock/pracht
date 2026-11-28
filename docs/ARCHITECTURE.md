@@ -308,6 +308,11 @@ the document carries a fallback that the browser fills from
 server island loader per visitor — only for routes whose route or shell module
 lists that server island in `serverIslands` (the route binding). See [SERVER_ISLANDS.md](SERVER_ISLANDS.md).
 
+An app with `src/service-worker.ts` adds one more document script: pages that
+load neither the client entry nor the islands bootstrap get a standalone module
+that registers the worker, which `pracht build` bundles last, once
+`dist/client` is complete. See [SERVICE_WORKER.md](SERVICE_WORKER.md).
+
 ### SSG Build
 
 ```

@@ -2,7 +2,7 @@ import { preactSsrPrecompile } from "@pracht/preact-ssr-precompile";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { resolve } from "node:path";
-import { loadEnv, rolldownVersion, type Plugin, type UserConfig } from "vite";
+import { loadEnv, rolldownVersion, type Plugin, type ResolvedConfig, type UserConfig } from "vite";
 import {
   isPrachtClientModuleId,
   stripServerOnlyExportsForClient,
@@ -95,6 +95,21 @@ import {
   type ResolvedPrachtPluginOptions,
 } from "./plugin-options.ts";
 import {
+  PRACHT_SERVICE_WORKER_MODULE_ID,
+  PRACHT_SERVICE_WORKER_REGISTER_MODULE_ID,
+  buildsServiceWorker,
+  createDevServiceWorkerMiddleware,
+  createPlaceholderServiceWorkerModuleSource,
+  createServiceWorkerBuild,
+  createServiceWorkerPageSource,
+  createServiceWorkerRemoval,
+  isServiceWorkerModule,
+  isServiceWorkerRegisterModule,
+  serviceWorkerPageMode,
+  resolveServiceWorkerFile,
+  type ServiceWorkerBuild,
+} from "./plugin-service-worker.ts";
+import {
   DEFAULT_ROUTE_EXTENSIONS,
   extensionGlob,
   withAdditionalExtensions,
@@ -130,8 +145,14 @@ export type {
   PrachtClientOptions,
   PrachtLlmsTxtOptions,
   PrachtPluginOptions,
+  PrachtServiceWorkerOptions,
   TrailingSlashPolicy,
 } from "./plugin-options.ts";
+export type {
+  ServiceWorkerBuild,
+  ServiceWorkerBuildOptions,
+  ServiceWorkerManifest,
+} from "./plugin-service-worker.ts";
 export { FRAMEWORK_VENDOR_CHUNK, frameworkChunkGroups, type ChunkGroup } from "./chunk-groups.ts";
 export {
   createPrachtClientModuleSource,
@@ -235,6 +256,7 @@ export function pracht(options: PrachtPluginOptions = {}): Plugin[] {
   let devBackgroundWork: WaitUntilTracker | undefined;
   let base = "/";
   let configuredBase: string | undefined;
+  let resolvedConfig: ResolvedConfig | undefined;
 
   const prachtApi = {
     llmsTxtEnabled: Boolean(resolved.llmsTxt),
@@ -247,6 +269,19 @@ export function pracht(options: PrachtPluginOptions = {}): Plugin[] {
       // What the app manifest says, read statically: `pracht verify` and the
       // dev banner fall back to it when the app graph cannot be resolved.
       manifestFacts: () => getAnalysisSession(resolved, root).manifest(),
+      // The app's service worker build, or `null` when it has no worker.
+      // `pracht build` runs it once the client output is complete.
+      serviceWorker: (): ServiceWorkerBuild | null => {
+        if (!resolvedConfig) return null;
+        if (resolved.serviceWorker === "remove") return createServiceWorkerRemoval(resolvedConfig);
+        const file = resolveServiceWorkerFile(resolved, root);
+        return file
+          ? createServiceWorkerBuild(file, resolvedConfig, [
+              // The worker is a public script like any client chunk.
+              createEnvSafetyPlugin(resolved.envSafety, { report: false }),
+            ])
+          : null;
+      },
     },
   };
   const prachtPlugin: Plugin = {
@@ -286,6 +321,24 @@ export function pracht(options: PrachtPluginOptions = {}): Plugin[] {
       // it, and the islands bootstrap drops its server island listener with it.
       const hasServerIslands = existsSync(resolveConfigPath(configRoot, resolved.serverIslandsDir));
       const wantsServerIslandsEntry = env.command === "build" && !isSSRBuild && hasServerIslands;
+
+      // Documents that load neither the client entry nor the islands bootstrap
+      // register the app's service worker through a script of their own.
+      const wantsServiceWorkerRegisterEntry =
+        env.command === "build" &&
+        !isSSRBuild &&
+        serviceWorkerPageMode(resolved, configRoot) !== null;
+      if (
+        env.command === "build" &&
+        !isSSRBuild &&
+        !buildsServiceWorker() &&
+        (resolved.serviceWorker === "remove" || resolveServiceWorkerFile(resolved, configRoot))
+      ) {
+        console.warn(
+          "[pracht] This app has a service worker, but the build was not started by a `pracht build` " +
+            "that bundles one, so it is left out. Update @pracht/cli to the release matching @pracht/vite-plugin.",
+        );
+      }
       const serverIslandsDefine = String(env.command !== "build" || hasServerIslands);
 
       // `publicEnv` needs every PRACHT_PUBLIC_ key, but reading the whole
@@ -448,12 +501,17 @@ export function pracht(options: PrachtPluginOptions = {}): Plugin[] {
           : {
               build: {
                 rollupOptions: {
-                  ...(wantsIslandsEntry || wantsServerIslandsEntry
+                  ...(wantsIslandsEntry ||
+                  wantsServerIslandsEntry ||
+                  wantsServiceWorkerRegisterEntry
                     ? {
                         input: [
                           ...(wantsIslandsEntry ? [PRACHT_ISLANDS_CLIENT_MODULE_ID] : []),
                           ...(wantsServerIslandsEntry
                             ? [PRACHT_SERVER_ISLANDS_CLIENT_MODULE_ID]
+                            : []),
+                          ...(wantsServiceWorkerRegisterEntry
+                            ? [PRACHT_SERVICE_WORKER_REGISTER_MODULE_ID]
                             : []),
                         ],
                       }
@@ -534,6 +592,7 @@ export function pracht(options: PrachtPluginOptions = {}): Plugin[] {
       root = config.root;
       isBuild = config.command === "build";
       base = config.base;
+      resolvedConfig = config;
       routeFileDirs = computeRouteFileDirs(root, resolved);
       refreshManifestState();
       // Non-literal WebMCP schemas are evaluated in a short-lived server
@@ -554,6 +613,8 @@ export function pracht(options: PrachtPluginOptions = {}): Plugin[] {
     resolveId(id, importer, resolveIdOptions) {
       if (isIslandsClientModule(id)) return PRACHT_ISLANDS_CLIENT_MODULE_ID;
       if (isServerIslandsClientModule(id)) return PRACHT_SERVER_ISLANDS_CLIENT_MODULE_ID;
+      if (isServiceWorkerRegisterModule(id)) return PRACHT_SERVICE_WORKER_REGISTER_MODULE_ID;
+      if (isServiceWorkerModule(id)) return PRACHT_SERVICE_WORKER_MODULE_ID;
       if (isClientModule(id)) return PRACHT_CLIENT_MODULE_ID;
       if (isDevModule(id)) return PRACHT_DEV_MODULE_ID;
       if (isServerModule(id)) return PRACHT_SERVER_MODULE_ID;
@@ -584,11 +645,24 @@ export function pracht(options: PrachtPluginOptions = {}): Plugin[] {
     },
 
     load(id, loadOptions) {
+      // Registration is a build concern: `pracht dev` builds no worker.
+      const serviceWorkerMode = isBuild ? serviceWorkerPageMode(resolved, root) : null;
+      const serviceWorkerRegister = serviceWorkerMode
+        ? createServiceWorkerPageSource(base, serviceWorkerMode)
+        : [];
       if (isIslandsClientModule(id)) {
-        return createPrachtIslandsClientModuleSource(resolved, { root });
+        return createPrachtIslandsClientModuleSource(resolved, { root, serviceWorkerRegister });
       }
       if (isServerIslandsClientModule(id)) {
         return createPrachtServerIslandsClientModuleSource();
+      }
+      if (isServiceWorkerRegisterModule(id)) {
+        return `${serviceWorkerRegister.join("\n")}\nexport {};\n`;
+      }
+      // The real lists exist only inside the worker's own build, which
+      // resolves this id itself.
+      if (isServiceWorkerModule(id)) {
+        return createPlaceholderServiceWorkerModuleSource(base);
       }
       // A server island is server-only: the browser gets a placeholder component
       // that fetches the server island's request-time HTML instead of its code.
@@ -612,7 +686,11 @@ export function pracht(options: PrachtPluginOptions = {}): Plugin[] {
         // routes, so the next hint-relevant edit still has to reload.
         routeHintsNeedResync = clientRouteHints.incomplete;
         appRootFile = resolveAppRootFile(resolved, root);
-        return createPrachtClientModuleSource(resolved, { root, routeHints });
+        return createPrachtClientModuleSource(resolved, {
+          root,
+          routeHints,
+          serviceWorkerRegister,
+        });
       }
       if (isDevModule(id)) {
         return createPrachtDevModuleSource(resolved, { root, base });
@@ -698,6 +776,10 @@ export function pracht(options: PrachtPluginOptions = {}): Plugin[] {
     async configureServer(server) {
       if (isPagesMode) {
         watchPagesDirectory(server, resolved, root);
+      }
+
+      if (resolved.serviceWorker === "remove" || resolveServiceWorkerFile(resolved, root)) {
+        server.middlewares.use(createDevServiceWorkerMiddleware(server.config.base));
       }
 
       if (resolved.adapter.ownsDevServer) {

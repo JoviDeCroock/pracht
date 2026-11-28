@@ -107,6 +107,7 @@ export const NAV: readonly NavSection[] = [
       { href: "/docs/images", title: "Images", icon: "photo" },
       { href: "/docs/env", title: "Environment variables", icon: "key" },
       { href: "/docs/prefetching", title: "Prefetching", icon: "bolt" },
+      { href: "/docs/service-worker", title: "Service worker", icon: "refresh" },
       { href: "/docs/performance", title: "Performance", icon: "gauge" },
     ],
   },

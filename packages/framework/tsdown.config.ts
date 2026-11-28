@@ -16,6 +16,7 @@ export default defineConfig({
     "src/islands-client.ts",
     "src/server-islands-client.ts",
     "src/server-islands-component.ts",
+    "src/service-worker.ts",
     "src/error-overlay.ts",
     "src/dev-404.ts",
     "src/devtools.ts",

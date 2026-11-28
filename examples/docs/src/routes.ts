@@ -125,6 +125,9 @@ export const app = defineApp({
       route("/docs/prefetching", () => import("./routes/docs/prefetching.md"), {
         id: "prefetching",
       }),
+      route("/docs/service-worker", () => import("./routes/docs/service-worker.md"), {
+        id: "service-worker",
+      }),
       route("/docs/performance", () => import("./routes/docs/performance.md"), {
         id: "performance",
       }),

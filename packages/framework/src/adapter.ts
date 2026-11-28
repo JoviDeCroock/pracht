@@ -215,6 +215,14 @@ export const SERVER_ENTRY_CONTRACT = 1;
  */
 export const PRACHT_BUILD_ID_ENV = "PRACHT_INTERNAL_BUILD_ID";
 
+/**
+ * @internal Set to `"1"` by a `pracht build` that bundles the app's service
+ * worker once the client output is complete. The Vite plugin only makes pages
+ * register the worker when it is set, so a build that will not write
+ * `service-worker.js` ships no request for it.
+ */
+export const PRACHT_SERVICE_WORKER_ENV = "PRACHT_INTERNAL_SERVICE_WORKER";
+
 /** @internal A new build id: sortable by time, unique per build, safe in a URL path. */
 export function createBuildId(now: number = Date.now()): string {
   const random = new Uint8Array(6);

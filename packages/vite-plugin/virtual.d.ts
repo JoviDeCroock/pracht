@@ -5,6 +5,24 @@ declare module "virtual:pracht/server" {
 
 declare module "virtual:pracht/client" {}
 
+/**
+ * The build's file lists, for the app's service worker
+ * (`src/service-worker.ts`). Every URL is root-relative and carries the deploy
+ * base. The lists are empty outside the worker `pracht build` bundles.
+ */
+declare module "virtual:pracht/service-worker" {
+  /** Different for every build. */
+  export const version: string;
+  /** The directory the worker is served from, with a trailing slash. */
+  export const base: string;
+  /** Build output: scripts, stylesheets, and the assets they import. */
+  export const build: string[];
+  /** Files from the public directory. */
+  export const files: string[];
+  /** Pages rendered at build time. */
+  export const prerendered: string[];
+}
+
 declare module "virtual:pracht/capabilities" {
   import type {
     CapabilityBrowserCallOptions,

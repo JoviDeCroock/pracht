@@ -86,6 +86,10 @@
       "types": "./dist/server-islands-component.d.mts",
       "default": "./dist/server-islands-component.mjs"
     },
+    "./service-worker": {
+      "types": "./dist/service-worker.d.mts",
+      "default": "./dist/service-worker.mjs"
+    },
     "./error-overlay": {
       "types": "./dist/error-overlay.d.mts",
       "default": "./dist/error-overlay.mjs"

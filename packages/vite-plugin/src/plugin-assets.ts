@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { stripPrachtClientModuleQuery } from "./client-module-query.ts";
+import { PRACHT_SERVICE_WORKER_REGISTER_MODULE_ID } from "./plugin-service-worker.ts";
 
 export const PRACHT_CLIENT_MODULE_ID = "virtual:pracht/client";
 export const PRACHT_SERVER_MODULE_ID = "virtual:pracht/server";
@@ -33,6 +34,8 @@ export interface ClientBuildAssets {
   clientEntryUrl: string | null;
   islandsEntryUrl: string | null;
   serverIslandsEntryUrl: string | null;
+  /** The standalone service worker registration script, when the app has a worker. */
+  serviceWorkerRegisterEntryUrl: string | null;
   cssManifest: Record<string, string[]>;
   cssContentManifest: Record<string, string>;
   jsManifest: Record<string, string[]>;
@@ -74,6 +77,7 @@ export function readClientBuildAssets(
       clientEntryUrl: null,
       islandsEntryUrl: null,
       serverIslandsEntryUrl: null,
+      serviceWorkerRegisterEntryUrl: null,
       cssManifest: {},
       cssContentManifest: {},
       jsManifest: {},
@@ -85,6 +89,7 @@ export function readClientBuildAssets(
   const clientEntry = manifest[PRACHT_CLIENT_MODULE_ID];
   const islandsEntry = manifest[PRACHT_ISLANDS_CLIENT_MODULE_ID];
   const serverIslandsEntry = manifest[PRACHT_SERVER_ISLANDS_CLIENT_MODULE_ID];
+  const serviceWorkerRegisterEntry = manifest[PRACHT_SERVICE_WORKER_REGISTER_MODULE_ID];
 
   const cssManifest: Record<string, string[]> = {};
   const cssContentManifest: Record<string, string> = {};
@@ -127,6 +132,9 @@ export function readClientBuildAssets(
     clientEntryUrl: clientEntry ? assetUrl(clientEntry.file, base) : null,
     islandsEntryUrl: islandsEntry ? assetUrl(islandsEntry.file, base) : null,
     serverIslandsEntryUrl: serverIslandsEntry ? assetUrl(serverIslandsEntry.file, base) : null,
+    serviceWorkerRegisterEntryUrl: serviceWorkerRegisterEntry
+      ? assetUrl(serviceWorkerRegisterEntry.file, base)
+      : null,
     cssManifest,
     cssContentManifest,
     jsManifest,

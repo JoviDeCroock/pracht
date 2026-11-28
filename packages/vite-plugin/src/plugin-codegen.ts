@@ -236,7 +236,12 @@ function createUnreferencedModuleExcludes(
 
 export function createPrachtClientModuleSource(
   options: PrachtPluginOptions = {},
-  buildOptions: { root?: string; routeHints?: VirtualModuleRouteHints } = {},
+  buildOptions: {
+    root?: string;
+    routeHints?: VirtualModuleRouteHints;
+    /** Service worker registration, appended when the build has a worker. */
+    serviceWorkerRegister?: readonly string[];
+  } = {},
 ): string {
   const resolved = resolveOptions(options);
   const isPagesMode = !!resolved.pagesDir;
@@ -465,6 +470,7 @@ export function createPrachtClientModuleSource(
     "  import.meta.hot.on(DEV_ROUTE_DATA_STALE_EVENT, refreshDevRouteData);",
     "}",
     "",
+    ...(buildOptions.serviceWorkerRegister ?? []),
   ].join("\n");
 }
 
@@ -531,7 +537,11 @@ function createReservedSubtreeExcludes(directory: string): string[] {
  */
 export function createPrachtIslandsClientModuleSource(
   options: PrachtPluginOptions = {},
-  buildOptions: { root?: string } = {},
+  buildOptions: {
+    root?: string;
+    /** Service worker registration, appended when the build has a worker. */
+    serviceWorkerRegister?: readonly string[];
+  } = {},
 ): string {
   const resolved = resolveOptions(options);
   const islandsGlob = moduleGlob(
@@ -574,6 +584,7 @@ export function createPrachtIslandsClientModuleSource(
           "",
         ]
       : []),
+    ...(buildOptions.serviceWorkerRegister ?? []),
   ].join("\n");
 }
 
@@ -643,6 +654,7 @@ export function createPrachtServerModuleSource(
         clientEntryUrl: null,
         islandsEntryUrl: null,
         serverIslandsEntryUrl: null,
+        serviceWorkerRegisterEntryUrl: null,
         cssManifest: {},
         cssContentManifest: {},
         jsManifest: {},
@@ -707,6 +719,9 @@ export function createPrachtServerModuleSource(
           'import { registerServerIslandModules, setServerIslandsClientEntryUrl } from "@pracht/core/server";',
         ]
       : []),
+    ...(clientBuild.serviceWorkerRegisterEntryUrl
+      ? ['import { setServiceWorkerRegisterEntryUrl } from "@pracht/core/server";']
+      : []),
     appImport,
     "",
     `const routeLoaderHints = ${JSON.stringify(routeLoaderHints)};`,
@@ -715,6 +730,13 @@ export function createPrachtServerModuleSource(
     ...createApplyRouteLoaderHintsSource(),
     registrySource,
     "",
+    ...(clientBuild.serviceWorkerRegisterEntryUrl
+      ? [
+          "// Documents that load no client entry register the service worker with this script.",
+          `setServiceWorkerRegisterEntryUrl(${JSON.stringify(clientBuild.serviceWorkerRegisterEntryUrl)});`,
+          "",
+        ]
+      : []),
     "// Islands are registered eagerly so the server renderer can detect their",
     "// vnodes during islands-mode renders.",
     `const islandModules = import.meta.glob(${JSON.stringify(islandsGlob)}, { eager: true });`,

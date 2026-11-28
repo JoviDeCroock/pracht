@@ -51,6 +51,7 @@ pass only an `adapter`.
 | `inlineCss` | `false` | Inline each page's route and shell CSS into the HTML instead of linking it. See [Performance](/docs/performance#css-per-page) |
 | `budgets` | `{}` | Per-route gzip client-JS budgets, e.g. `{ "*": "120kb", "/dashboard": "200kb" }`; explicit paths override `"*"`. Exceeding one fails the build unless you pass `pracht build --no-budget-fail` |
 | `precompileSsrJsx` | `false` | `true` or an options object precompiles safe Preact JSX DOM subtrees in server (SSR/SSG) bundles. Client bundles are unchanged |
+| `serviceWorker` | `{}` | Bundle and register `src/service-worker.ts` when it exists. `{ file, register }` moves the file or leaves registration to you; `false` ignores it; `"remove"` unregisters an installed worker. See [Service worker](/docs/service-worker) |
 | `envSafety` | `{}` (enabled) | Fail the build when a production client chunk references a non-public env var. `{ allow: ["NAME"] }` permits specific ones; `false` disables the check. See [Environment variables](/docs/env) |
 
 ### Client bundle

@@ -69,6 +69,7 @@ collide with other skill packs installed in the same app.
 | `/add-openapi`        | Wire `@pracht/openapi`: OpenAPI 3.1 document plus optional reference UI. |
 | `/typed-routes`       | Generate and adopt route-id based typed links/navigation.         |
 | `/configure-isg`      | Wire ISG revalidation (time + webhook) per adapter.               |
+| `/add-service-worker` | Add offline support: `src/service-worker.ts`, precaching, update strategy, removal. |
 
 ## Conventions
 

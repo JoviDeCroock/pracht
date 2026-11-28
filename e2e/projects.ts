@@ -20,6 +20,7 @@ export const e2eProjectSpecs = {
     "not-found",
     "openapi-cloudflare-dev",
     "pages-isg-build",
+    "service-worker-build",
     "shell-data",
     "static-404-hydration",
     "static-build",

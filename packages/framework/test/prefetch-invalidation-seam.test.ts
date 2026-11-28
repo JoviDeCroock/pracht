@@ -35,6 +35,7 @@ const READ_ONLY: Record<string, string> = {
   "islands-client.ts": "an islands page has no client router or prefetch cache",
   "dev-page-tools.ts": "development-only devtools metadata",
   "error-overlay.ts": "development-only open-in-editor request",
+  "service-worker.ts": "runs in the service worker: GETs build files and documents to store",
 };
 
 const REQUEST_OR_LISTENER = [
