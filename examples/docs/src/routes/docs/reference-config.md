@@ -86,6 +86,8 @@ An unknown `client` key is an error.
 
 | Option | Default | Description |
 | --- | --- | --- |
+| `robotsFile` | `"/src/robots.ts"` | Module whose default export defines [`robots.txt`](/docs/seo). Ignored when the file does not exist |
+| `sitemapFile` | `"/src/sitemap.ts"` | Module whose default export defines [`sitemap.xml`](/docs/seo). Ignored when the file does not exist |
 | `llmsTxt` | `false` | Emit [`llms.txt`](/docs/agents#llmstxt) from the resolved app graph |
 | `llmsTxt.title` | package `name` | H1 title |
 | `llmsTxt.description` | package `description` | Blockquote summary under the title; omitted when neither is set |

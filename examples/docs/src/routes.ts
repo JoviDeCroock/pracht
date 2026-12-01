@@ -85,6 +85,10 @@ export const app = defineApp({
         id: "env",
         render: "ssg",
       }),
+      route("/docs/seo", () => import("./routes/docs/seo.md"), {
+        id: "seo",
+        render: "ssg",
+      }),
       route("/docs/cli", () => import("./routes/docs/cli.md"), {
         id: "cli",
         render: "ssg",

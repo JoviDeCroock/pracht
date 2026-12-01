@@ -3,8 +3,8 @@ title: CLI
 lead: The `@pracht/cli` package covers development, production builds, inspection, verification, evaluation, scaffolding, previews, and agent integrations.
 breadcrumb: CLI
 prev:
-  href: /docs/env
-  title: Environment Variables
+  href: /docs/seo
+  title: robots.txt and Sitemaps
 next:
   href: /docs/deployment
   title: Deployment

@@ -67,55 +67,53 @@ candidate" if they don't already declare it.
 
 ## Step 4: `robots.txt`
 
-`robots.txt` MUST be served at the origin root (`/robots.txt`) — crawlers
-never look anywhere else. Pracht API routes are always mounted under `/api/`
-(a `src/api/robots.ts` handler serves `/api/robots`, never `/robots.txt`), so
-an API handler cannot provide it. The workable option is the static asset:
+Prefer the `src/robots.ts` file convention over a hand-written file. It is
+served at `/robots.txt` in dev and written to `dist/client/robots.txt` on
+build (every adapter, static included):
 
-- `public/robots.txt` (Vite static asset, served at `/robots.txt`).
+```ts
+import { defineRobots } from "@pracht/core";
 
-If absent, recommend creating `public/robots.txt`:
-
+export default defineRobots({
+  rules: { userAgent: "*", allow: "/", disallow: ["/api/", "/admin/"] },
+  sitemap: "https://<domain>/sitemap.xml",
+});
 ```
-User-agent: *
-Allow: /
-Disallow: /api/
-Disallow: /admin/
-Sitemap: https://<domain>/sitemap.xml
-```
+
+Fall back to `public/robots.txt` only for a file that must stay verbatim.
+If both exist, the generated file overwrites `public/robots.txt` at build
+(and `pracht build` warns) — flag it. `robots.txt` MUST be served at the
+origin root; a `src/api/robots.ts` handler serves `/api/robots`, so flag any
+as `warn`: dead weight that does not serve `/robots.txt`.
 
 If present, validate:
-- A `Sitemap:` line referencing an existing endpoint (see Step 5 — if the
-  sitemap is an API route, this must point at `/api/sitemap`).
+- A `Sitemap:` line pointing at the real sitemap URL (Step 5).
 - No accidental `Disallow: /` (full-site block).
 - Path patterns match real routes (cross-reference with the manifest).
-- Flag any `src/api/robots.ts` found in the repo as `warn`: it is dead
-  weight at `/api/robots` and does not serve `/robots.txt`.
 
 ## Step 5: sitemap
 
-Generate (or recommend generating) a sitemap from the route manifest:
+Prefer the `src/sitemap.ts` file convention. It is served at `/sitemap.xml`
+in dev and written to `dist/client/sitemap.xml` on build. `ctx.pages` holds
+every concrete page path (static routes plus `getStaticPaths()` instances of
+SSG/ISG routes), so filter by **indexability**, not prefetch strategy: drop
+routes under auth middleware and routes declaring a `robots`/`noindex` meta.
+Every `url` must be absolute, so build it from the site origin:
 
-- Include routes by **indexability**, not prefetch strategy: public
-  `render: "ssg"`/`"isg"` routes (and public SSR routes worth indexing),
-  minus routes under auth middleware, minus routes declaring a
-  `robots`/`noindex` meta. (`prefetch` is a client navigation hint —
-  orthogonal to indexability; do not use it as a criterion.)
-- Skip dynamic-segment routes unless `getStaticPaths` resolved them at build
-  time — pull resolved paths from the prerender output, which is laid out as
-  `dist/client/<route>/index.html` (clean URLs; e.g. `/about` →
-  `dist/client/about/index.html`).
-- Default `<changefreq>` from the route's revalidate policy: `timeRevalidate`
-  → `weekly` if `> 86400s`, `daily` if `> 3600s`, `hourly` otherwise.
+```ts
+import { defineSitemap } from "@pracht/core";
 
-Offer two output forms:
+export default defineSitemap(({ pages }) =>
+  pages
+    .filter((path) => !path.startsWith("/dashboard"))
+    .map((path) => ({ url: `https://<domain>${path}`, changeFrequency: "weekly" })),
+);
+```
 
-1. Static `public/sitemap.xml` regenerated at build time via a small script
-   (served at `/sitemap.xml`).
-2. A pracht API route at `src/api/sitemap.ts` that emits XML on each request
-   from the inspected manifest. It is served at `/api/sitemap` (API routes
-   always mount under `/api/`), so the robots `Sitemap:` line must point at
-   `https://<domain>/api/sitemap`.
+Set `changeFrequency` from the route's revalidate policy: `timeRevalidate`
+→ `weekly` if `> 86400s`, `daily` if `> 3600s`, `hourly` otherwise.
+Offer the file as a draft; do not hand-write `public/sitemap.xml` or an
+`src/api/sitemap.ts` route.
 
 ## Step 6: Structured data (optional)
 
@@ -153,7 +151,7 @@ grouped by verdict.
 ## Rules
 
 1. Use the resolved manifest — shell `head()` inheritance matters.
-2. Never auto-write `sitemap.xml` to the deployed site without user
+2. Never auto-write `src/sitemap.ts` or `src/robots.ts` without user
    confirmation; offer the file as a draft.
 3. Recommend a default OG image at the shell level — single highest-leverage
    fix.

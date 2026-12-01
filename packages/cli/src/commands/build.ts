@@ -732,6 +732,30 @@ export async function runBuild(root: string, options: BuildOptions = {}): Promis
       log("\n  llms.txt → dist/client/llms.txt\n");
     }
 
+    // src/robots.ts and src/sitemap.ts: the generators return null when the
+    // file is absent, so apps without them build exactly as before.
+    for (const [generate, name] of [
+      [serverMod.generateRobotsTxt, "robots.txt"],
+      [serverMod.generateSitemapXml, "sitemap.xml"],
+    ] as const) {
+      if (typeof generate !== "function") continue;
+      const body: string | null = await generate();
+      if (body === null) continue;
+      assertNoContentArtifactPathCollision(
+        contentArtifactHeaders,
+        `/${name}`,
+        `Pracht's ${name} generator`,
+      );
+      if (existsSync(resolve(root, `public/${name}`))) {
+        log(
+          `\n  Warning: public/${name} is overwritten by the generated ${name}.\n` +
+            `  Remove it, or delete the source file to hand-author ${name}.`,
+        );
+      }
+      writeFileSync(resolve(clientDir, name), body, "utf-8");
+      log(`\n  ${name} → dist/client/${name}\n`);
+    }
+
     const generatedStaticRoutes: string[] = [];
 
     // Companion artifact generators can inspect the bundled server graph and

@@ -67,6 +67,7 @@ const NAV = [
       { href: "/docs/fonts", Icon: IconTypography, title: "Fonts" },
       { href: "/docs/images", Icon: IconPhoto, title: "Images" },
       { href: "/docs/env", Icon: IconKey, title: "Environment" },
+      { href: "/docs/seo", Icon: IconSitemap, title: "robots.txt and Sitemaps" },
     ],
   },
   {

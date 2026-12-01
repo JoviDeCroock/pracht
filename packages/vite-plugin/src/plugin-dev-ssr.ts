@@ -45,6 +45,8 @@ export const MAX_DEV_CSS_BUFFER_BYTES = 8 * 1024 * 1024;
 export const DEVTOOLS_PATH = "/_pracht";
 export const DEVTOOLS_JSON_PATH = "/_pracht.json";
 export const LLMS_TXT_PATH = "/llms.txt";
+const ROBOTS_TXT_PATH = "/robots.txt";
+const SITEMAP_XML_PATH = "/sitemap.xml";
 
 export function isEventStreamContentType(contentType: string): boolean {
   return contentType.split(";", 1)[0]?.trim().toLowerCase() === "text/event-stream";
@@ -108,6 +110,9 @@ export function createDevSSRMiddleware(
   options: {
     maxBodySize?: number;
     llmsTxt?: boolean;
+    /** Source files of the robots.txt / sitemap.xml conventions (`/src/robots.ts`). */
+    robotsFile?: string;
+    sitemapFile?: string;
     /** Tracks `waitUntil()` work so closing the dev server can wait for it. */
     waitUntil?: (promise: Promise<unknown>) => void;
     /** The adapter's dev hooks, chiefly the context factory production calls. */
@@ -146,6 +151,26 @@ export function createDevSSRMiddleware(
           `Dev serves the static public/llms.txt, but "pracht build" overwrites it with the ` +
           `generated content. Remove one to avoid a dev/production mismatch.`,
       );
+    }
+  }
+  // Same divergence as llms.txt above, for the src/robots.ts and src/sitemap.ts
+  // conventions: dev serves the static public file, build overwrites it.
+  if (typeof server.config.publicDir === "string") {
+    for (const [file, name] of [
+      [options.robotsFile, "robots.txt"],
+      [options.sitemapFile, "sitemap.xml"],
+    ] as const) {
+      if (!file) continue;
+      if (
+        existsSync(join(server.config.publicDir, name)) &&
+        existsSync(join(server.config.root, file.replace(/^\//, "")))
+      ) {
+        server.config.logger.warn(
+          `[pracht] Both public/${name} and ${file} are present. ` +
+            `Dev serves the static public/${name}, but "pracht build" overwrites it with the ` +
+            `generated content. Remove one to avoid a dev/production mismatch.`,
+        );
+      }
     }
   }
   return async (req: IncomingMessage, res: ServerResponse, next: Connect.NextFunction) => {
@@ -223,6 +248,32 @@ export function createDevSSRMiddleware(
         });
         res.end(llmsTxt);
         return;
+      }
+
+      // `/robots.txt` and `/sitemap.xml` come from the src/robots.ts and
+      // src/sitemap.ts conventions. A generator returning null means the file
+      // is absent, so the request falls through to the app.
+      const metadataFile =
+        requestUrl.pathname === ROBOTS_TXT_PATH
+          ? ([serverMod.generateRobotsTxt, "text/plain; charset=utf-8"] as const)
+          : requestUrl.pathname === SITEMAP_XML_PATH
+            ? ([serverMod.generateSitemapXml, "application/xml; charset=utf-8"] as const)
+            : null;
+      if (
+        metadataFile &&
+        BODYLESS_METHODS.has((req.method ?? "GET").toUpperCase()) &&
+        typeof metadataFile[0] === "function"
+      ) {
+        const body: string | null = await metadataFile[0]();
+        if (body !== null) {
+          res.statusCode = 200;
+          res.setHeader("content-type", metadataFile[1]);
+          applyDefaultSecurityHeaders(new Headers()).forEach((value, key) => {
+            res.setHeader(key, value);
+          });
+          res.end(body);
+          return;
+        }
       }
 
       if (shouldBypassDevSSR(requestUrl, req, routeMatchers)) {

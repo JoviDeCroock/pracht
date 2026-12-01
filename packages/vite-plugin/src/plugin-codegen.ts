@@ -922,6 +922,19 @@ export function createPrachtServerModuleSource(
   if (llmsTxtConfig) {
     prachtImports += '\nimport { buildLlmsTxt } from "@pracht/core/server";';
   }
+  // Builds without src/robots.ts or src/sitemap.ts carry none of the serializers.
+  // Dev always wires both, so a file created mid-session works without a restart.
+  const hasSourceFile = (file: string): boolean =>
+    !buildOptions.isBuild ||
+    existsSync(resolve(buildOptions.root ?? process.cwd(), file.replace(/^\//, "")));
+  const emitsRobots = hasSourceFile(resolved.robotsFile);
+  const emitsSitemap = hasSourceFile(resolved.sitemapFile);
+  if (emitsRobots) {
+    prachtImports += '\nimport { buildRobotsTxt } from "@pracht/core/server";';
+  }
+  if (emitsSitemap) {
+    prachtImports += '\nimport { buildSitemapXml } from "@pracht/core/server";';
+  }
 
   const appImport = isPagesMode
     ? generatePagesAppInlineSource(resolved, buildOptions.root)
@@ -1028,6 +1041,39 @@ export function createPrachtServerModuleSource(
     `export const prerenderConcurrency = ${JSON.stringify(resolved.prerenderConcurrency)};`,
     `export const budgets = ${JSON.stringify(resolved.budgets)};`,
     "export { prerenderApp };",
+    // robots.txt / sitemap.xml file conventions. A glob rather than an import so
+    // a missing file is simply absent, in dev (no restart when it appears) and
+    // in builds alike.
+    ...(emitsRobots || emitsSitemap
+      ? [
+          "function metadataDefault(modules, file, label) {",
+          "  const mod = Object.values(modules)[0];",
+          "  if (!mod) return null;",
+          "  if (mod.default === undefined) {",
+          "    throw new Error(`${file} must have a default export: export default ${label}(...).`);",
+          "  }",
+          "  return mod.default;",
+          "}",
+        ]
+      : []),
+    ...(emitsRobots
+      ? [
+          `const robotsModules = import.meta.glob(${JSON.stringify(resolved.robotsFile)}, { eager: true });`,
+          "export const generateRobotsTxt = async () => {",
+          `  const definition = metadataDefault(robotsModules, ${JSON.stringify(resolved.robotsFile)}, "defineRobots");`,
+          "  return definition === null ? null : buildRobotsTxt(definition);",
+          "};",
+        ]
+      : []),
+    ...(emitsSitemap
+      ? [
+          `const sitemapModules = import.meta.glob(${JSON.stringify(resolved.sitemapFile)}, { eager: true });`,
+          "export const generateSitemapXml = async () => {",
+          `  const definition = metadataDefault(sitemapModules, ${JSON.stringify(resolved.sitemapFile)}, "defineSitemap");`,
+          "  return definition === null ? null : buildSitemapXml(definition, { app: resolvedApp, registry });",
+          "};",
+        ]
+      : []),
     ...(llmsTxtConfig
       ? [
           "// llms.txt (https://llmstxt.org) generated from the resolved app graph.",

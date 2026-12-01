@@ -136,6 +136,16 @@ export interface PrachtPluginOptions {
   shellsDir?: string;
   middlewareDir?: string;
   apiDir?: string;
+  /**
+   * Module whose default export defines robots.txt (`defineRobots()`). Absent
+   * files are ignored. Defaults to `/src/robots.ts`.
+   */
+  robotsFile?: string;
+  /**
+   * Module whose default export defines sitemap.xml (`defineSitemap()`).
+   * Absent files are ignored. Defaults to `/src/sitemap.ts`.
+   */
+  sitemapFile?: string;
   serverDir?: string;
   /**
    * Additional dot-prefixed route and shell module extensions to discover,
@@ -225,6 +235,8 @@ const DEFAULTS: ResolvedPrachtPluginOptions = {
   routesDir: "/src/routes",
   shellsDir: "/src/shells",
   apiDir: "/src/api",
+  robotsFile: "/src/robots.ts",
+  sitemapFile: "/src/sitemap.ts",
   serverDir: "/src/server",
   additionalExtensions: [],
   islandsDir: "/src/islands",
@@ -278,6 +290,14 @@ export function resolveOptions(options: PrachtPluginOptions): ResolvedPrachtPlug
   }
   if (!Number.isInteger(resolved.maxBodySize) || resolved.maxBodySize <= 0) {
     throw new Error("pracht({ maxBodySize }) expects a positive integer number of bytes.");
+  }
+  for (const key of ["robotsFile", "sitemapFile"] as const) {
+    if (resolved[key] === undefined) resolved[key] = DEFAULTS[key];
+    if (typeof resolved[key] !== "string" || resolved[key] === "") {
+      throw new Error(
+        `pracht({ ${key} }) expects a non-empty string, got ${JSON.stringify(resolved[key])}.`,
+      );
+    }
   }
   validateBudgets(resolved.budgets);
   validateLlmsTxt(resolved.llmsTxt);

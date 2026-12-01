@@ -381,3 +381,31 @@ describe("server islands codegen", () => {
     );
   });
 });
+
+describe("robots.txt and sitemap.xml file conventions", () => {
+  it("defaults the source files and validates overrides", () => {
+    const resolved = resolveOptions({});
+    expect(resolved.robotsFile).toBe("/src/robots.ts");
+    expect(resolved.sitemapFile).toBe("/src/sitemap.ts");
+    expect(resolveOptions({ robotsFile: undefined }).robotsFile).toBe("/src/robots.ts");
+    expect(resolveOptions({ sitemapFile: "/src/seo/sitemap.ts" }).sitemapFile).toBe(
+      "/src/seo/sitemap.ts",
+    );
+    // @ts-expect-error — robotsFile is a string.
+    expect(() => resolveOptions({ robotsFile: true })).toThrow(/robotsFile/);
+    expect(() => resolveOptions({ sitemapFile: "" })).toThrow(/sitemapFile/);
+  });
+
+  it("exports generators backed by an optional eager glob", () => {
+    const source = createPrachtServerModuleSource({ robotsFile: "/src/seo/robots.ts" });
+    expect(source).toContain(
+      'const robotsModules = import.meta.glob("/src/seo/robots.ts", { eager: true });',
+    );
+    expect(source).toContain(
+      'const sitemapModules = import.meta.glob("/src/sitemap.ts", { eager: true });',
+    );
+    expect(source).toContain("export const generateRobotsTxt = async () => {");
+    expect(source).toContain("export const generateSitemapXml = async () => {");
+    expect(source).toContain("must have a default export");
+  });
+});

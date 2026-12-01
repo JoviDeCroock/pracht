@@ -784,6 +784,8 @@ async function buildProjectFiles({
     files["src/api/health.ts"] = createHealthRoute(adapter);
   }
 
+  files["src/robots.ts"] = createRobotsFile();
+
   if (agentTools) {
     files["AGENTS.md"] = createAgentInstructions({
       adapter,
@@ -994,6 +996,17 @@ function createViteConfig(adapter, router, tailwind) {
   lines.push("", "export default defineConfig({", `  plugins: ${plugins},`, "});", "");
 
   return lines.join("\n");
+}
+
+function createRobotsFile() {
+  return [
+    'import { defineRobots } from "@pracht/core";',
+    "",
+    "export default defineRobots({",
+    '  rules: { userAgent: "*", allow: "/", disallow: "/_pracht/" },',
+    "});",
+    "",
+  ].join("\n");
 }
 
 function createRoutesFile() {
@@ -1658,6 +1671,9 @@ function createAgentInstructions({
     lines.push("- `src/api/` — API route handlers");
   }
   lines.push(`- \`vite.config.ts\` — Vite config with the ${adapter.label} adapter`);
+  lines.push(
+    "- `src/robots.ts` generates `robots.txt`; add `src/sitemap.ts` to generate `sitemap.xml`.",
+  );
   lines.push("- `tsconfig.json` — server-capable whole-project TypeScript checks");
   lines.push(
     "- `tsconfig.client.json` — browser-conditioned checks for routes, shells, islands, and their imports",

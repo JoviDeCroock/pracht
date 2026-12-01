@@ -672,3 +672,49 @@ async function waitForExit(child: ReturnType<typeof spawn>): Promise<void> {
     setTimeout(() => resolveDone(), 5_000);
   });
 }
+
+test("src/robots.ts and src/sitemap.ts are generated into dist/client", async () => {
+  test.setTimeout(120_000);
+
+  const { exampleDir, tempDir } = createTempExampleDir("pracht-seo-files-");
+
+  try {
+    rmSync(resolve(exampleDir, "dist"), { force: true, recursive: true });
+    // The example ships a hand-written public/robots.txt; the generated file wins.
+    writeFileSync(
+      resolve(exampleDir, "src/robots.ts"),
+      [
+        'import { defineRobots } from "@pracht/core";',
+        "export default defineRobots({",
+        '  rules: { userAgent: "*", disallow: "/private" },',
+        '  sitemap: "https://example.com/sitemap.xml",',
+        "});",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    writeFileSync(
+      resolve(exampleDir, "src/sitemap.ts"),
+      [
+        'import { defineSitemap } from "@pracht/core";',
+        "export default defineSitemap(({ pages }) =>",
+        "  pages.map((path) => ({ url: `https://example.com${path}` })),",
+        ");",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+
+    buildExample(exampleDir, { PRACHT_ADAPTER: "node" });
+
+    expect(readFileSync(resolve(exampleDir, "dist/client/robots.txt"), "utf-8")).toBe(
+      "User-Agent: *\nDisallow: /private\n\nSitemap: https://example.com/sitemap.xml\n",
+    );
+    const sitemap = readFileSync(resolve(exampleDir, "dist/client/sitemap.xml"), "utf-8");
+    expect(sitemap.startsWith('<?xml version="1.0" encoding="UTF-8"?>')).toBe(true);
+    expect(sitemap).toContain("<loc>https://example.com/pricing</loc>");
+    expect(sitemap).not.toContain(":productId");
+  } finally {
+    rmSync(tempDir, { force: true, recursive: true });
+  }
+});

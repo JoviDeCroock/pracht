@@ -241,6 +241,8 @@ export function head({ data }: HeadArgs) {
 }
 ```
 
+`app/robots.ts` and `app/sitemap.ts` move to `src/robots.ts` and `src/sitemap.ts`. Swap the default export's type annotation for `defineRobots()` or `defineSitemap()` from `@pracht/core`; the `rules`, `sitemap`, `url`, `lastModified`, `changeFrequency`, `priority`, and `alternates` fields are unchanged. See [robots.txt and sitemaps](/docs/seo).
+
 ---
 
 ## Rendering Modes

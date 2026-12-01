@@ -214,6 +214,15 @@ See [Environment Variables](/docs/env).
 
 ---
 
+## SEO files
+
+| Export | Description |
+| --- | --- |
+| `defineRobots(definition)` | Default export of `src/robots.ts`; served as `/robots.txt`. See [robots.txt and sitemaps](/docs/seo) |
+| `defineSitemap(definition)` | Default export of `src/sitemap.ts`; served as `/sitemap.xml`. See [robots.txt and sitemaps](/docs/seo) |
+
+---
+
 ## Fonts
 
 | Export | Description |

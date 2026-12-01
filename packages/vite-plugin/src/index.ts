@@ -612,6 +612,8 @@ export function pracht(options: PrachtPluginOptions = {}): Plugin[] {
           createDevSSRMiddleware(server, {
             adapterDev: resolved.adapter.dev,
             llmsTxt: !!resolved.llmsTxt,
+            robotsFile: resolved.robotsFile,
+            sitemapFile: resolved.sitemapFile,
             maxBodySize: resolved.maxBodySize,
             waitUntil: backgroundWork.waitUntil,
           }),

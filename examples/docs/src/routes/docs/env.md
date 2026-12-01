@@ -6,8 +6,8 @@ prev:
   href: /docs/images
   title: Images
 next:
-  href: /docs/cli
-  title: CLI
+  href: /docs/seo
+  title: robots.txt and Sitemaps
 ---
 
 ## The Model

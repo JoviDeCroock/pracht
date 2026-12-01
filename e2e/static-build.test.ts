@@ -1313,3 +1313,39 @@ test("islands example exports statically and hydrates islands from a dumb host",
     rmSync(tempDir, { force: true, recursive: true });
   }
 });
+
+test("static export writes src/robots.ts and src/sitemap.ts to dist/client", () => {
+  test.setTimeout(180_000);
+
+  const { exampleDir, tempDir } = createTempExampleDir(staticFixtureDir, "pracht-static-seo-");
+
+  try {
+    writeFileSync(
+      resolve(exampleDir, "src/robots.ts"),
+      'import { defineRobots } from "@pracht/core";\nexport default defineRobots({ rules: { allow: "/" } });\n',
+      "utf-8",
+    );
+    writeFileSync(
+      resolve(exampleDir, "src/sitemap.ts"),
+      [
+        'import { defineSitemap } from "@pracht/core";',
+        "export default defineSitemap(({ pages }) =>",
+        "  pages.map((path) => ({ url: `https://example.com${path}` })),",
+        ");",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+
+    buildExample(exampleDir);
+
+    expect(readFileSync(resolve(exampleDir, "dist/client/robots.txt"), "utf-8")).toBe(
+      "User-Agent: *\nAllow: /\n",
+    );
+    const sitemap = readFileSync(resolve(exampleDir, "dist/client/sitemap.xml"), "utf-8");
+    expect(sitemap).toContain("<loc>https://example.com/about</loc>");
+    expect(sitemap).not.toMatch(/<loc>[^<]*:[a-z]+<\/loc>/i);
+  } finally {
+    rmSync(tempDir, { force: true, recursive: true });
+  }
+});

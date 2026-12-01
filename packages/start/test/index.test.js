@@ -138,6 +138,9 @@ describe("create-pracht", () => {
     expect(notFound).toContain("Page not found.");
     expect(notFound).toContain('<a href="/">Back to home</a>');
     expect(notFound).toContain('content: "noindex", name: "robots"');
+    const robots = await readFile(join(targetDir, "src/robots.ts"), "utf-8");
+    expect(robots).toContain('import { defineRobots } from "@pracht/core";');
+    expect(robots).toContain('rules: { userAgent: "*", allow: "/", disallow: "/_pracht/" }');
     expect(notFound).toContain("Use a typed <Link>");
     expect(notFound).not.toContain('route="home"');
     expect(routes).toContain("// constraints: [");
@@ -600,6 +603,7 @@ describe("create-pracht", () => {
     // A static export has no server, so a scaffolded API route would make the
     // very first `pracht build` fail.
     expect(existsSync(join(targetDir, "src/api/health.ts"))).toBe(false);
+    expect(existsSync(join(targetDir, "src/robots.ts"))).toBe(true);
     expect(homeRoute).not.toContain("/api/health");
     expect(homeRoute).not.toContain("src/api/*.ts");
     expect(readme).toContain("dist/client");

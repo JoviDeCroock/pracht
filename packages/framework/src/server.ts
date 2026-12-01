@@ -149,6 +149,9 @@ export type {
 } from "./testing-capabilities.ts";
 export { buildLlmsTxt } from "./llms-txt.ts";
 export type { BuildLlmsTxtOptions, LlmsTxtSection } from "./llms-txt.ts";
+export { buildRobotsTxt } from "./robots-txt.ts";
+export { buildSitemapXml } from "./sitemap-xml.ts";
+export type { BuildSitemapXmlOptions } from "./sitemap-xml.ts";
 export { buildStaticFallbackHtml, describeRenderError, prerenderApp } from "./prerender.ts";
 export { buildStaticRouteStateUrl, STATIC_STATE_PREFIX } from "./runtime-static.ts";
 export {

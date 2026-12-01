@@ -42,6 +42,15 @@ export type {
 } from "./constraints.ts";
 export { createHref } from "./href.ts";
 export { defineFont } from "./font.ts";
+export { defineRobots } from "./robots.ts";
+export type { Robots, RobotsDefinition, RobotsRule } from "./robots.ts";
+export { defineSitemap } from "./sitemap.ts";
+export type {
+  SitemapChangeFrequency,
+  SitemapContext,
+  SitemapDefinition,
+  SitemapEntry,
+} from "./sitemap.ts";
 export type {
   DefineFontOptions,
   FontDisplay,
