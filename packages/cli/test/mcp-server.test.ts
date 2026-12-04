@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -160,6 +161,111 @@ describe("pracht MCP server", () => {
     const empty = await client.callTool({ name: "search_docs", arguments: { query: "  " } });
     expect(empty.isError).toBe(true);
     expect(textContent(empty)).toContain("Pass a search query");
+  });
+
+  it("serves the bundled skills over the MCP skills extension", async () => {
+    const skillsDir = writeSkillsFixture(createTempDir("pracht-mcp-skills-"));
+    const session = await connectRaw({ skills: true, skillsDir });
+
+    const init = await session.request("initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "raw", version: "0.0.0" },
+    });
+    expect(init.result.capabilities).toEqual({
+      tools: { listChanged: false },
+      resources: { listChanged: false },
+      extensions: { "io.modelcontextprotocol/skills": {} },
+    });
+
+    const bytes = readFileSync(join(skillsDir, "audit-csrf", "SKILL.md"));
+    const entry = {
+      uri: "skill://audit-csrf/SKILL.md",
+      frontmatter: {
+        name: "audit-csrf",
+        version: "1.0.0",
+        description: "Check CSRF posture.\nUse for “audit CSRF”.\n",
+        "allowed-tools": ["Bash", "Read"],
+      },
+      resources: [
+        {
+          uri: "skill://audit-csrf/SKILL.md",
+          digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
+          size: bytes.byteLength,
+        },
+      ],
+    };
+
+    const list = await session.request("skills/list", {});
+    expect(list.result.skills).toEqual([entry]);
+
+    const get = await session.request("skills/get", { uri: "skill://audit-csrf/SKILL.md" });
+    expect(get.result.skill).toEqual(entry);
+
+    const resources = await session.request("resources/list", {});
+    expect(resources.result.resources).toEqual([
+      {
+        uri: "skill://audit-csrf/SKILL.md",
+        name: "audit-csrf",
+        description: "Check CSRF posture.\nUse for “audit CSRF”.",
+        mimeType: "text/markdown",
+        size: bytes.byteLength,
+      },
+    ]);
+
+    const read = await session.request("resources/read", { uri: "skill://audit-csrf/SKILL.md" });
+    expect(read.result.contents).toEqual([
+      { uri: "skill://audit-csrf/SKILL.md", mimeType: "text/markdown", text: bytes.toString() },
+    ]);
+    // The text must round-trip to the bytes the digest covers.
+    expect(Buffer.byteLength(read.result.contents[0].text)).toBe(entry.resources[0].size);
+
+    const unknownSkill = await session.request("skills/get", { uri: "skill://nope/SKILL.md" });
+    expect(unknownSkill.error).toMatchObject({ code: -32602 });
+
+    const unknownResource = await session.request("resources/read", {
+      uri: "skill://audit-csrf/../../package.json",
+    });
+    expect(unknownResource.error).toMatchObject({ code: -32002 });
+
+    const missingUri = await session.request("resources/read", {});
+    expect(missingUri.error).toMatchObject({ code: -32602 });
+  });
+
+  it("negotiates the skills extension with the protocol SDK client", async () => {
+    const client = await connectClient({
+      skills: true,
+      skillsDir: writeSkillsFixture(createTempDir("pracht-mcp-skills-")),
+    });
+
+    expect(client.getServerCapabilities()?.resources).toEqual({ listChanged: false });
+    const { resources } = await client.listResources();
+    expect(resources.map((resource) => resource.uri)).toEqual(["skill://audit-csrf/SKILL.md"]);
+    const { contents } = await client.readResource({ uri: "skill://audit-csrf/SKILL.md" });
+    expect(contents[0]).toMatchObject({ mimeType: "text/markdown" });
+  });
+
+  it.each([
+    ["without the skills option", { skillsDir: "fixture" }],
+    ["when no skills are bundled", { skills: true, skillsDir: "empty" }],
+  ])("stays tools-only %s", async (_label, options) => {
+    const session = await connectRaw({
+      ...options,
+      skillsDir:
+        options.skillsDir === "fixture"
+          ? writeSkillsFixture(createTempDir("pracht-mcp-skills-"))
+          : createTempDir("pracht-mcp-no-skills-"),
+    });
+
+    const init = await session.request("initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "raw", version: "0.0.0" },
+    });
+    expect(init.result.capabilities).toEqual({ tools: { listChanged: false } });
+
+    const list = await session.request("skills/list", {});
+    expect(list.error).toMatchObject({ code: -32601 });
   });
 
   it("runs doctor against a fixture app", async () => {
@@ -337,6 +443,56 @@ async function connectClient(options?: PrachtMcpServerOptions): Promise<Client> 
   });
 
   return client;
+}
+
+/** Writes the bundled-skills shape `scripts/sync-skills.js` produces. */
+function writeSkillsFixture(dir: string): string {
+  const frontmatter = {
+    name: "audit-csrf",
+    version: "1.0.0",
+    description: "Check CSRF posture.\nUse for “audit CSRF”.\n",
+    "allowed-tools": ["Bash", "Read"],
+  };
+  mkdirSync(join(dir, "audit-csrf"), { recursive: true });
+  writeFileSync(
+    join(dir, "audit-csrf", "SKILL.md"),
+    "---\nname: audit-csrf\nversion: 1.0.0\ndescription: |\n  Check CSRF posture.\n  Use for “audit CSRF”.\nallowed-tools:\n  - Bash\n  - Read\n---\n\n# Audit CSRF\n",
+  );
+  // A name outside the naming rule must never become a URI or a path.
+  writeFileSync(
+    join(dir, "index.json"),
+    JSON.stringify({
+      skills: [
+        { name: "audit-csrf", frontmatter },
+        { name: "../escape", frontmatter: { name: "../escape", description: "x" } },
+      ],
+    }),
+  );
+  return dir;
+}
+
+/** Talks raw JSON-RPC to the server, for methods the SDK client has no helper for. */
+async function connectRaw(options: PrachtMcpServerOptions) {
+  const server = createPrachtMcpServer(options);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const replies = new Map<number, (message: any) => void>();
+  clientTransport.onmessage = (message: any) => replies.get(message.id)?.(message);
+  await Promise.all([server.connect(serverTransport), clientTransport.start()]);
+  cleanups.push(async () => {
+    await clientTransport.close();
+    await server.close();
+  });
+
+  let nextId = 1;
+  return {
+    request(method: string, params?: Record<string, unknown>): Promise<any> {
+      const id = nextId++;
+      return new Promise((resolve) => {
+        replies.set(id, resolve);
+        void clientTransport.send({ jsonrpc: "2.0", id, method, params });
+      });
+    },
+  };
 }
 
 async function callToolJson(

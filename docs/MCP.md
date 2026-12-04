@@ -120,9 +120,10 @@ the returned project root matches `cwd` after resolving symlinks.
 
 ### Stdio protocol
 
-The server is tools-only, so `packages/cli/src/mcp-tool-server.ts` implements that slice of
-the protocol directly (newline-delimited JSON-RPC over stdio: `initialize`, `ping`,
-`tools/list`, `tools/call`) instead of depending on the MCP SDK, which would otherwise ship
+The server needs only tools and read-only skill resources, so
+`packages/cli/src/mcp-tool-server.ts` implements that slice of the protocol directly
+(newline-delimited JSON-RPC over stdio: `initialize`, `ping`, `tools/list`, `tools/call`,
+plus the [skills](#skills) methods) instead of depending on the MCP SDK, which would otherwise ship
 its HTTP server stack in every app's `@pracht/cli` install. Tool input schemas are declared
 with the small builders in `packages/cli/src/mcp-input-schema.ts` (strings, booleans, bounded
 integers, string enums, arrays), which emit the draft-07 JSON Schema for `tools/list`,
@@ -132,7 +133,33 @@ the earlier zod schemas produced; `test/fixtures/mcp-tool-input-schemas.json` pi
 former. Invalid arguments or an unknown tool come back as `isError` results, matching the
 SDK's behaviour. The tests drive it
 with the SDK client (a devDependency) over both in-memory and real stdio transports. Adding
-resources, prompts or sampling would mean revisiting this choice.
+prompts or sampling, or resources beyond the static skill files, would mean revisiting this
+choice.
+
+## Skills
+
+With `pracht dev-mcp --skills`, the server also implements the MCP skills extension ([SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension)).
+`scripts/sync-skills.js` copies `<repo>/skills/*/SKILL.md` into `packages/cli/skills/` at
+build time and writes `skills/index.json` with each skill's YAML frontmatter rendered as
+JSON, so the CLI never parses YAML at runtime. `src/bundled-skills.ts` loads that index and
+hashes each file; `McpToolServer.registerSkills()` serves them.
+
+- `initialize` adds `resources: { listChanged: false }` and
+  `extensions: { "io.modelcontextprotocol/skills": {} }` (no `directoryRead`: every skill is a
+  single `SKILL.md`). Without `--skills`, or with no bundled skills (an unbuilt checkout), the
+  server stays tools-only.
+- Skills are opt-in because a host that supports the extension keeps every listed skill's
+  `description` in context, about 3k tokens for the catalog, on top of the four skills
+  `create-pracht` seeds into `.claude/skills/`. `create-pracht`'s `.mcp.json` does not pass it.
+- `skills/list` returns `{ uri: "skill://<name>/SKILL.md", frontmatter, resources: [{ uri,
+  digest: "sha256:<hex>", size }] }` per skill, unpaginated. `skills/get` takes that `uri` and
+  answers `-32602` for anything else.
+- `resources/list` lists each `SKILL.md` (`text/markdown`) so clients without the extension
+  can still read them; `resources/templates/list` is empty. `resources/read` answers only the
+  exact skill URIs and `-32002` otherwise, so there is no path traversal surface.
+- The spec requires `frontmatter` to equal the file's frontmatter field for field and the URI's
+  last segment to equal `name`; `sync-skills.js` fails the build when a skill's `name` does not
+  match its directory.
 
 ## Error handling
 
@@ -146,4 +173,5 @@ retry.
 The repo-local Claude Code skills in [skills/](../skills/README.md) shell out to
 `pracht inspect ... --json` and friends. The MCP server exposes the same source of truth
 as native tools, which is useful for clients that prefer tool calls over shell access, or
-for agents operating on pracht apps outside this repository.
+for agents operating on pracht apps outside this repository. It also serves the skills
+themselves; see [Skills](#skills).

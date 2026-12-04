@@ -349,7 +349,7 @@ Start the authoring Model Context Protocol server over stdio for coding agents:
 pracht dev-mcp
 ```
 
-It gives the agent writing your code your app's *graph*: docs, inspection, doctor, verify, plan, report, typegen, eval, and generators. Register it as a local MCP server in your client rather than running it by hand; it runs until the client disconnects. `pracht mcp` is a deprecated alias that prints a notice to stderr.
+It gives the agent writing your code your app's *graph*: docs, inspection, doctor, verify, plan, report, typegen, eval, and generators. Register it as a local MCP server in your client rather than running it by hand; it runs until the client disconnects. `--skills` also serves the pracht skills over the [MCP skills extension](/docs/coding-agents#skills-over-mcp). `pracht mcp` is a deprecated alias that prints a notice to stderr.
 
 This is not your app's own [remote MCP endpoint](/docs/mcp-tools#remote-mcp-tools-for-agents-without-a-browser), which serves your app's *operations* to end-user agents in production. See [the authoring MCP server](/docs/coding-agents#the-authoring-mcp-server) for client registration and the tool reference.
 
@@ -365,7 +365,7 @@ pracht skills list
 pracht skills add audit-loaders add-db
 ```
 
-`create-pracht` seeds four core skills; `pracht skills add` installs others. See [Context cost](/docs/coding-agents#context-cost) for why the default set is small.
+`create-pracht` seeds four core skills; `pracht skills add` installs others. An MCP client that supports skills can instead load the whole catalog from [`pracht dev-mcp --skills`](/docs/coding-agents#skills-over-mcp). See [Context cost](/docs/coding-agents#context-cost) for why the default set is small.
 
 | Flag | Effect |
 | --- | --- |
