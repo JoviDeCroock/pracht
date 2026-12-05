@@ -7,6 +7,11 @@ import {
 import { HYDRATION_STATE_ELEMENT_ID } from "./runtime-constants.ts";
 import { applyHeaders, applySecurityAndRouteHeaders, ownResponse } from "./runtime-headers.ts";
 import type { PrachtHydrationState } from "./runtime-hooks.ts";
+import {
+  getServiceWorkerRegisterEntryUrl,
+  getServiceWorkerVersion,
+  SERVICE_WORKER_VERSION_META,
+} from "./runtime-service-worker.ts";
 import { encodeRouteData } from "./route-data-codec.ts";
 import type { SpeculationRulesDocument } from "./runtime-speculation.ts";
 import { escapeScriptChildren } from "./script-escape.ts";
@@ -327,6 +332,21 @@ export function buildHtmlDocumentParts(options: HtmlDocumentOptions): {
     ? `<script type="module" src="${escapeHtml(serverIslandsEntryUrl)}"></script>`
     : "";
 
+  // The client entry and the islands bootstrap register the app's service
+  // worker themselves. A document that loads neither gets the standalone
+  // registration script, so the worker does not depend on which page a
+  // visitor happens to land on.
+  const serviceWorkerRegisterUrl = clientEntryUrl ? undefined : getServiceWorkerRegisterEntryUrl();
+  // Read by the registration code, wherever it runs: it is the document, not
+  // a hashed script, that changes with every build.
+  const serviceWorkerVersion = getServiceWorkerVersion();
+  const serviceWorkerVersionTag = serviceWorkerVersion
+    ? `<meta${own} name="${SERVICE_WORKER_VERSION_META}" content="${escapeHtml(serviceWorkerVersion)}">`
+    : "";
+  const serviceWorkerScript = serviceWorkerRegisterUrl
+    ? `<script type="module" src="${escapeHtml(serviceWorkerRegisterUrl)}"></script>`
+    : "";
+
   // Empty slots are dropped rather than interpolated: otherwise every document
   // carries a run of blank, whitespace-only lines for the tags this page does
   // not have.
@@ -335,6 +355,7 @@ export function buildHtmlDocumentParts(options: HtmlDocumentOptions): {
       '<meta charset="utf-8">',
       titleTag,
       metaTags,
+      serviceWorkerVersionTag,
       viewTransitionStyleTag,
       linkTags,
       fontLinkTags,
@@ -351,7 +372,13 @@ export function buildHtmlDocumentParts(options: HtmlDocumentOptions): {
     "    ",
   );
   const trailingScripts = joinDocumentLines(
-    [stateScript, bootstrapScript, clientEntryAtEnd ? "" : entryScript, serverIslandsScript],
+    [
+      stateScript,
+      bootstrapScript,
+      clientEntryAtEnd ? "" : entryScript,
+      serverIslandsScript,
+      serviceWorkerScript,
+    ],
     "    ",
   );
   const suffixScripts = joinDocumentLines([clientEntryAtEnd ? entryScript : ""], "    ");

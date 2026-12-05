@@ -271,6 +271,24 @@ from `@pracht/capabilities`:
   log, and the staged plan (MCP Apps remains unbuilt) live in
   [docs/CAPABILITY_GRAPH.md](docs/CAPABILITY_GRAPH.md).
 
+### Service Worker (offline)
+
+Opt-in by convention, and absent from apps that do not use it:
+
+- `src/service-worker.ts` is the app's own worker. `pracht build` bundles it to
+  one script at `/service-worker.js` and every page registers it — pages that
+  ship no JavaScript load one small script that does only that.
+- `virtual:pracht/service-worker` hands it the finished build's lists: `build`
+  (scripts, stylesheets, imported assets), `files` (the public directory),
+  `prerendered` (SSG and ISG pages), and a `version` that changes per build.
+- `serveOffline()` from `@pracht/core/service-worker` is the stock behaviour:
+  build output and public files from the cache, prerendered pages from the
+  network with a copy for when it fails, and an optional fallback page.
+  Request-time pages, route state, and API routes are never stored.
+- `serviceWorker: "remove"` takes an installed worker out of service: the
+  build writes one that unregisters itself, and pages ask browsers to fetch it.
+- See [docs/SERVICE_WORKER.md](docs/SERVICE_WORKER.md).
+
 ### Deployment Adapters
 
 Platform adapters export a request handler shaped for their runtime:

@@ -90,6 +90,9 @@ const BUILD_OUTPUT_PATTERNS: RegExp[] = [
   /^dist\/client\/_pracht\/(?:headers\.json|isg\.json)$/,
   /^dist\/server\/\.vite\/client-manifest\.json$/,
   /^dist\/client\/(?:llms\.txt|openapi\.json)$/,
+  // The app's bundled service worker: build.ts runs the worker build with
+  // outDir dist/client (SERVICE_WORKER_OUTPUT_FILE in plugin-service-worker.ts).
+  /^dist\/client\/service-worker\.js$/,
   // Cloudflare target: the static-assets layer's header rules for /assets/*.
   /^dist\/client\/_headers$/,
   // Static export fixed artifacts: the notFound document and the opt-in SPA

@@ -58,6 +58,20 @@ export interface PrachtLlmsTxtOptions {
   maxPagesPerRoute?: number;
 }
 
+export interface PrachtServiceWorkerOptions {
+  /**
+   * The worker's source file, relative to the Vite root. Defaults to
+   * `"/src/service-worker.ts"` (or `.js`, `.mts`, `.mjs`); an app without that
+   * file has no service worker.
+   */
+  file?: string;
+  /**
+   * Register the built worker from every page. Defaults to `true`; set `false`
+   * to call `navigator.serviceWorker.register()` yourself.
+   */
+  register?: boolean;
+}
+
 /**
  * Optional client-router features, compiled out of the client bundle when
  * disabled. `prefetch`, `navigationGuards`, and `accessibleNavigation`
@@ -221,6 +235,16 @@ export interface PrachtPluginOptions {
    */
   markdownFiles?: boolean;
   /**
+   * The app's service worker. `pracht build` bundles `src/service-worker.ts`
+   * to `dist/client/service-worker.js`, hands it the build's file lists through
+   * `virtual:pracht/service-worker`, and registers it from every page. Pass
+   * options to move the file or register it yourself, or `false` to ignore the
+   * file. `"remove"` takes an installed worker out of service: the build
+   * writes a worker that unregisters itself, and pages ask browsers to fetch
+   * it. `pracht dev` neither builds nor registers a worker.
+   */
+  serviceWorker?: false | "remove" | PrachtServiceWorkerOptions;
+  /**
    * Register the dev-only, read-only `pracht_*` WebMCP page tools on every
    * document `pracht dev` serves, so an agent-driven browser can ask the tab
    * which route matched, what its loader returned, which islands hydrated,
@@ -277,6 +301,7 @@ const DEFAULTS: ResolvedPrachtPluginOptions = {
   envSafety: {},
   llmsTxt: false,
   markdownFiles: true,
+  serviceWorker: {},
   devPageTools: true,
   trailingSlash: "ignore",
 };
@@ -304,6 +329,10 @@ export function resolveOptions(options: PrachtPluginOptions): ResolvedPrachtPlug
       `pracht({ markdownFiles }) expects a boolean, got ${JSON.stringify(resolved.markdownFiles)}.`,
     );
   }
+  if (resolved.serviceWorker === undefined) {
+    resolved.serviceWorker = {};
+  }
+  validateServiceWorker(resolved.serviceWorker);
   if (typeof resolved.devPageTools !== "boolean") {
     throw new Error("pracht({ devPageTools }) expects a boolean.");
   }
@@ -367,6 +396,32 @@ function resolveClientOptions(
     );
   }
   return resolved;
+}
+
+function validateServiceWorker(serviceWorker: false | "remove" | PrachtServiceWorkerOptions): void {
+  if (serviceWorker === false || serviceWorker === "remove") return;
+  if (typeof serviceWorker !== "object" || serviceWorker === null || Array.isArray(serviceWorker)) {
+    throw new Error('pracht({ serviceWorker }) expects false, "remove", or an options object.');
+  }
+  if (
+    serviceWorker.file !== undefined &&
+    (typeof serviceWorker.file !== "string" || serviceWorker.file.trim() === "")
+  ) {
+    throw new Error(
+      `pracht({ serviceWorker: { file } }) expects a path such as "/src/service-worker.ts", got ${JSON.stringify(serviceWorker.file)}.`,
+    );
+  }
+  if (serviceWorker.register !== undefined && typeof serviceWorker.register !== "boolean") {
+    throw new Error(
+      `pracht({ serviceWorker: { register } }) expects a boolean, got ${JSON.stringify(serviceWorker.register)}.`,
+    );
+  }
+  const unknown = Object.keys(serviceWorker).filter((key) => key !== "file" && key !== "register");
+  if (unknown.length > 0) {
+    throw new Error(
+      `pracht({ serviceWorker }) does not accept ${unknown.map((key) => JSON.stringify(key)).join(", ")}. Known options: file, register.`,
+    );
+  }
 }
 
 const LLMS_TXT_SECTIONS = new Set<LlmsTxtSection>(["pages", "api", "capabilities"]);

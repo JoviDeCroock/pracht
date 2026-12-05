@@ -61,6 +61,10 @@ in between, so when a page seems out of date, check https://pracht.resynapse.dev
   context) inside cached SSG/ISG pages; SSR renders them inline. Import them statically
   from the route or shell. Server island props are untrusted input.
 - \`src/capabilities/\` — typed application operations (see below).
+- \`src/service-worker.ts\` — optional service worker. \`pracht build\` bundles it to
+  \`/service-worker.js\` and every page registers it; \`serveOffline(manifest)\` from
+  \`@pracht/core/service-worker\` with \`virtual:pracht/service-worker\` precaches the
+  build and keeps prerendered pages for offline use. Not run by \`pracht dev\`.
 
 Pages-router apps replace the manifest with \`src/pages/\` file routing
 (\`export const RENDER_MODE = "ssg"\` in the page file). Pages ISG also requires

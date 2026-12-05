@@ -728,6 +728,7 @@ Source: `packages/framework/src/adapter.ts`
 
 ```text
 PRACHT_BUILD_ID_ENV: const @internal
+PRACHT_SERVICE_WORKER_ENV: const @internal
 PrachtAdapter: interface
 PrachtAdapterBuildContext: interface
 PrachtAdapterDevOptions: interface
@@ -1211,6 +1212,7 @@ setIslandsClientEntryUrl: function
 setServerEnv: function
 setServerIslandsClientEntryUrl: function
 setServerStartupCheck: function
+setServiceWorkerRegisterEntryUrl: function @internal
 shareHeadersManifest: function
 staticByteRange: function
 staticContentType: function
@@ -1245,4 +1247,14 @@ Source: `packages/framework/src/server-islands-component.ts`
 
 ```text
 createClientServerIsland: function
+```
+
+## `@pracht/core/service-worker`
+
+Source: `packages/framework/src/service-worker.ts`
+
+```text
+ServeOfflineOptions: interface
+ServiceWorkerManifest: interface
+serveOffline: function
 ```

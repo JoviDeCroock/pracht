@@ -26,6 +26,7 @@ import type {
 import {
   createBuildId,
   PRACHT_BUILD_ID_ENV,
+  PRACHT_SERVICE_WORKER_ENV,
   readServerEntry,
   type PrachtServerEntry,
 } from "@pracht/core/adapter";
@@ -67,6 +68,12 @@ import {
   markdownFileHref,
   markdownFileHtmlReason,
 } from "../markdown-files.js";
+import {
+  collectServiceWorkerManifest,
+  findUnhashedBuildFiles,
+  readClientManifestFiles,
+  type ServiceWorkerBuild,
+} from "../service-worker-manifest.js";
 import {
   formatPrerenderBindingReads,
   takePrerenderBindingReads,
@@ -561,6 +568,32 @@ export function reportBuildWarning(message: string, json: boolean): void {
   else console.log(message);
 }
 
+/**
+ * The app's service worker build, from the plugin metadata of the client
+ * build. `null` when the app has no worker, or the plugin predates them.
+ */
+function findServiceWorkerBuild(plugins: readonly Plugin[]): ServiceWorkerBuild | null {
+  const prachtPlugin = plugins.find((plugin) => plugin.name === "pracht");
+  const serviceWorker = (
+    prachtPlugin?.api as
+      | { pracht?: { serviceWorker?: () => ServiceWorkerBuild | null } }
+      | undefined
+  )?.pracht?.serviceWorker;
+  return typeof serviceWorker === "function" ? serviceWorker() : null;
+}
+
+/**
+ * Reads the files a build named with a content hash, once that build has run.
+ * Absent on a plugin that predates the tracking.
+ */
+function findHashedOutputFiles(plugins: readonly Plugin[]): (() => string[]) | undefined {
+  const prachtPlugin = plugins.find((plugin) => plugin.name === "pracht");
+  const read = (
+    prachtPlugin?.api as { pracht?: { hashedOutputFiles?: () => string[] } } | undefined
+  )?.pracht?.hashedOutputFiles;
+  return typeof read === "function" ? read : undefined;
+}
+
 /** The adapter `pracht()` was configured with, from its plugin metadata. */
 function findBuildAdapter(plugins: readonly Plugin[]): BuildAdapter | undefined {
   const prachtPlugin = plugins.find((plugin) => plugin.name === "pracht");
@@ -596,11 +629,17 @@ export async function runBuild(root: string, options: BuildOptions = {}): Promis
   const previousBuildId = process.env[PRACHT_BUILD_ID_ENV];
   const buildId = createBuildId();
   process.env[PRACHT_BUILD_ID_ENV] = buildId;
+  // Tells the Vite plugin this build bundles the app's service worker, so its
+  // pages may register one.
+  const previousServiceWorker = process.env[PRACHT_SERVICE_WORKER_ENV];
+  process.env[PRACHT_SERVICE_WORKER_ENV] = "1";
   try {
     return await runBuildSteps(root, buildId, options);
   } finally {
     if (previousBuildId === undefined) delete process.env[PRACHT_BUILD_ID_ENV];
     else process.env[PRACHT_BUILD_ID_ENV] = previousBuildId;
+    if (previousServiceWorker === undefined) delete process.env[PRACHT_SERVICE_WORKER_ENV];
+    else process.env[PRACHT_SERVICE_WORKER_ENV] = previousServiceWorker;
   }
 }
 
@@ -618,10 +657,19 @@ async function runBuildSteps(
   };
 
   let publicDir = resolve(root, "public");
+  let assetsDir = "assets";
+  // Resolved against the client build's config: the worker is browser code,
+  // and it is bundled with that build's aliases, defines, and target.
+  let serviceWorkerBuild: ServiceWorkerBuild | null = null;
+  let readClientHashedFiles: (() => string[]) | undefined;
+  let readServerHashedFiles: (() => string[]) | undefined;
   const capturePublicDir: Plugin = {
     name: "pracht:capture-public-dir",
     configResolved(config) {
       publicDir = config.publicDir;
+      assetsDir = config.build.assetsDir;
+      serviceWorkerBuild = findServiceWorkerBuild(config.plugins);
+      readClientHashedFiles = findHashedOutputFiles(config.plugins);
     },
   };
   // The adapter instance that generated the server entry: a config that
@@ -632,6 +680,7 @@ async function runBuildSteps(
     name: "pracht:capture-server-adapter",
     configResolved(config) {
       buildAdapter = findBuildAdapter(config.plugins);
+      readServerHashedFiles = findHashedOutputFiles(config.plugins);
     },
   };
 
@@ -1216,6 +1265,73 @@ async function runBuildSteps(
         "\n  Static export complete → deploy dist/client/ to any static host " +
           "(dist/server/ is build tooling only).\n",
       );
+    }
+
+    // Both builds wrote into dist/client: the server build adds the assets of
+    // routes that ship no JavaScript.
+    const hashedFiles =
+      readClientHashedFiles === undefined
+        ? null
+        : [...readClientHashedFiles(), ...(readServerHashedFiles?.() ?? [])];
+    const unhashedBuildFiles =
+      hashedFiles === null || isStaticExport ? [] : findUnhashedBuildFiles(clientDir, hashedFiles);
+    if (unhashedBuildFiles.length > 0) {
+      const shown = unhashedBuildFiles.slice(0, 3).join(", ");
+      const more =
+        unhashedBuildFiles.length > 3 ? `, and ${unhashedBuildFiles.length - 3} more` : "";
+      reportBuildWarning(
+        `\n  Warning: ${unhashedBuildFiles.length} build file(s) have no content hash in their name ` +
+          `(${shown}${more}). pracht's server adapters send /assets/ with \`Cache-Control: public, ` +
+          "max-age=31536000, immutable`, so browsers keep serving an old copy after a deploy. Keep " +
+          "`[hash]` in Vite's `entryFileNames`, `chunkFileNames`, and `assetFileNames`.\n",
+        analyzeJson,
+      );
+    }
+
+    // Last of the client output, so the lists it bakes in describe a finished
+    // dist/client — and before the adapter copies that directory anywhere.
+    if (serviceWorkerBuild !== null) {
+      const worker: ServiceWorkerBuild = serviceWorkerBuild;
+      if (worker.removal) {
+        // `serviceWorker: "remove"`: a worker that unregisters itself, with
+        // nothing to precache.
+        await worker.build(
+          { version: requestedBuildId, build: [], files: [], prerendered: [] },
+          { outDir: clientDir, logLevel },
+        );
+        log("\n  Service worker removal → dist/client/service-worker.js\n");
+      } else {
+        const publicFiles = (
+          publicDir && existsSync(publicDir) ? collectPublicFiles(publicDir) : []
+        ).filter((file) => existsSync(resolve(clientDir, file)));
+        // Stylesheets of routes outside the client bundle are written by the
+        // server build, so the client's Vite manifest does not name them.
+        const serverEmittedCss = Object.values(pageCssManifest)
+          .flat()
+          .filter((url) => url.startsWith(buildBase))
+          .map((url) => url.slice(buildBase.length));
+        const manifest = collectServiceWorkerManifest(
+          {
+            clientDir,
+            publicFiles,
+            assetsDir,
+            base: buildBase,
+            trailingSlash: buildTrailingSlash,
+            pages: pages.map((page) => page.path),
+            // This run's id, not the server entry's: a second build in one
+            // process re-imports a cached entry that still carries the first.
+            version: requestedBuildId,
+            hashedFiles: hashedFiles ?? [],
+          },
+          [...readClientManifestFiles(clientDir), ...serverEmittedCss],
+        );
+        log("\n  Building service worker...\n");
+        await worker.build(manifest, { outDir: clientDir, logLevel });
+        log(
+          `\n  Service worker → dist/client/service-worker.js (${manifest.build.length} build file(s), ` +
+            `${manifest.files.length} public file(s), ${manifest.prerendered.length} page(s))\n`,
+        );
+      }
     }
 
     // Every read of the client manifest is done: take it out of dist/client
