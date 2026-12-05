@@ -1,5 +1,16 @@
 # @pracht/core
 
+## 1.1.0
+
+### Minor Changes
+
+- [#540](https://github.com/JoviDeCroock/pracht/pull/540) [`e06d89a`](https://github.com/JoviDeCroock/pracht/commit/e06d89a483764568ec953dd4b69e991f6dcf981c) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Add service worker support: `pracht build` bundles `src/service-worker.ts`, registers it from every page, and gives it the build's precache lists through `virtual:pracht/service-worker`, with `serveOffline()` from `@pracht/core/service-worker` to make prerendered pages work offline.
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @pracht/capabilities@1.1.0
+
 ## 1.0.1
 
 ### Patch Changes
