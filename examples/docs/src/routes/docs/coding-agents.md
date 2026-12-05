@@ -10,7 +10,7 @@ Connect a coding agent to the pracht docs first, then to your own app:
 | [Docs MCP server](#the-docs-mcp-server) | Search and read these docs, which track the latest code | Hosted at `https://pracht.resynapse.dev/mcp` |
 | [`pracht dev-mcp`](#the-authoring-mcp-server) | Your app's resolved graph: routes, API endpoints, capabilities, diagnostics, scaffolding | Locally, over stdio |
 | [Dev page tools](#debugging-in-the-tab-dev-page-tools) | The current browser tab: matched route, loader data, islands, last error, page tools | In every page `pracht dev` serves |
-| [Skills](#agent-skills) | Task recipes such as `/add-auth` and `/audit-csrf` | In Claude Code |
+| [Skills](#agent-skills) | Task recipes such as `/add-auth` and `/audit-csrf` | In Claude Code, or over `pracht dev-mcp` |
 
 None of these ship in your deployed app. For the tools your deployed app serves to *its* users' agents, see [Remote MCP](/docs/mcp-tools#remote-mcp-tools-for-agents-without-a-browser).
 
@@ -113,6 +113,17 @@ Every tool accepts an optional `cwd` (absolute path to the app root), defaulting
 | `search_docs` | `query`, `limit?` | The best-matching docs sections, each with a `slug#section` to pass to `get_docs` |
 
 **Scaffolding:** `generate_route`, `generate_shell`, `generate_middleware`, `generate_api`, and `generate_capability` take the [`pracht generate`](/docs/cli#pracht-generate) flags as camelCase inputs (`errorBoundary`, `staticPaths`), with lists as arrays. Each returns `{ kind, created, updated }`. When you edit a generated capability, keep `expose` and `effect` inline literals.
+
+### Skills over MCP
+
+Pass `--skills` and `pracht dev-mcp` also serves every [pracht skill](#agent-skills) through the [MCP skills extension](https://modelcontextprotocol.io/extensions/skills), from the `@pracht/cli` your app installs. A client that supports the extension lists them with `skills/list` and loads one on demand, so nothing is copied into `.claude/skills/`:
+
+```
+skills/list    → [{ uri: "skill://audit-csrf/SKILL.md", frontmatter: { name, description, … }, resources: [{ uri, digest, size }] }]
+resources/read → { uri: "skill://audit-csrf/SKILL.md", mimeType: "text/markdown", text: "---\nname: audit-csrf…" }
+```
+
+Add `"--skills"` to the `args` in your `.mcp.json`. It is off by default because the client keeps all 33 descriptions in context ([Context cost](#context-cost)), so drop the skills in `.claude/skills/` when you turn it on. The skills are written for Claude Code: other hosts show `$ARGUMENTS` literally and have no `/<skill-name>` commands. Clients without the extension see each `SKILL.md` as an ordinary MCP resource.
 
 ### Reading live server failures
 
@@ -272,7 +283,7 @@ test("renders /blog/:slug", async ({ page }) => {
 
 ## Agent skills
 
-pracht publishes 33 [Claude Code skills](https://code.claude.com/docs/en/skills). Claude Code loads each from `.claude/skills/<name>/SKILL.md` and runs it with `/<skill-name>`.
+pracht publishes 33 [Claude Code skills](https://code.claude.com/docs/en/skills). Claude Code loads each from `.claude/skills/<name>/SKILL.md` and runs it with `/<skill-name>`; MCP clients that support skills can load them from [`pracht dev-mcp --skills`](#skills-over-mcp) instead.
 
 | Category                | Skills                                                                                                                                                                                        |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

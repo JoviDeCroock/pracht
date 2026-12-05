@@ -33,6 +33,7 @@
     "bin",
     "dist",
     "docs",
+    "skills",
     "README.md",
     "LICENSE",
     "CHANGELOG.md"
@@ -45,7 +46,7 @@
     "provenance": true
   },
   "scripts": {
-    "build": "tsdown && node ./scripts/sync-docs.js",
+    "build": "tsdown && node ./scripts/sync-docs.js && node ./scripts/sync-skills.js",
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
@@ -55,7 +56,8 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "playwright-core": "^1.59.1"
+    "playwright-core": "^1.59.1",
+    "yaml": "^2.8.1"
   },
   "peerDependencies": {
     "playwright-core": "^1.59.1",
