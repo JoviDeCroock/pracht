@@ -3,49 +3,77 @@ title: Quick start
 lead: Create a pracht app, run it locally, and ship your first production build.
 ---
 
-## Requirements
-
-Node 22.18 or newer. Scaffolded apps include an `.nvmrc` and an `engines.node`
-field, so hosts and CI pick a supported version.
-
 ## Create a project
 
-```sh
-pnpm create pracht my-app
-```
-
-The CLI asks for:
-
-- an adapter: Node.js, Cloudflare Workers, Netlify, Vercel, or a static export
-  (you can switch later in `vite.config.ts`);
-- a router: the explicit `src/routes.ts` manifest, or file-system `src/pages/`;
-- whether to add Tailwind CSS;
-- whether to add agent tooling.
-
-Pick the pages router if file-based routing is enough. You can eject it to a
-manifest later when you need per-route shells or middleware, explicit route ids,
-path-prefix groups, or webhook ISG; see
-[Pages router](/docs/pages-router).
-
-To skip the prompts in CI or scripts, pass the choices as flags:
+Use Node.js 22.18 or newer. Run these commands to create a Node app with the
+default route manifest and start the development server.
 
 ```sh
-pnpm create pracht my-app --adapter=node --router=manifest --template=tailwind --yes
-pnpm create pracht my-app --adapter=cf --router=pages --no-tailwind --no-agent-tools --yes
-pnpm create pracht my-app --adapter=vercel --skip-install --yes
+pnpm create pracht my-app --yes
+cd my-app
+pnpm dev
 ```
 
-| Flag                         | Effect                                                                                |
-| ---------------------------- | ------------------------------------------------------------------------------------- |
-| `--adapter=<target>`         | `node` (default), `cf`, `netlify`, `vercel`, or `static`                              |
-| `--router=<router>`          | `manifest` (default) or `pages`                                                       |
-| `--template=<template>`      | `minimal` or `tailwind`; `--tailwind` and `--no-tailwind` set the same thing          |
-| `--agent-tools[=<set>]`      | Add `.claude/skills/`, `.mcp.json`, and `AGENTS.md`; `core` (default) or `full` skills |
-| `--no-agent-tools`           | Skip agent files                                                                      |
-| `--yes`, `-y`                | Accept defaults and skip all prompts                                                  |
-| `--skip-install`, `--no-git` | Skip dependency install, or `git init` and the initial commit                         |
-| `--json`                     | Print a JSON summary instead of prose                                                 |
-| `--dry-run`                  | List the files that would be created without writing them                             |
+Open [localhost:3000](http://localhost:3000). You should see “Your pracht app
+is up and running.” Leave the server running while you edit.
+
+## Change the first page
+
+Open `src/routes.ts` and find the line that connects the home URL to a file.
+
+```ts
+route("/", "./routes/home.tsx", { id: "home", render: "ssg", shell: "public" }),
+```
+
+Replace the contents of that file, `src/routes/home.tsx`, with this page.
+
+```tsx [src/routes/home.tsx]
+import type { RouteComponentProps } from "@pracht/core";
+
+export function loader() {
+  return { title: "My reading list" };
+}
+
+export function Component({ data }: RouteComponentProps<typeof loader>) {
+  return <h1>{data.title}</h1>;
+}
+```
+
+Save the file. The heading changes to “My reading list” inside the same
+public layout. Edit the title in `loader` and save again. The component
+receives the new value through `data`.
+
+## Build and run
+
+Stop the dev server with Ctrl+C, then run these commands from `my-app`.
+
+```sh
+pnpm typecheck
+pnpm build
+pnpm start
+```
+
+Open [localhost:3000](http://localhost:3000) again. The home route uses
+`ssg`, so the build ran your loader and wrote the heading into
+`dist/client/index.html`. Open that file and search for your title.
+
+To add another page, follow [Routing](/docs/routing). To load data on
+each request, see [server-side rendering](/docs/rendering#ssr--server-side-rendering).
+
+## Customize the starter
+
+Omit `--yes` to choose a deployment target, router, Tailwind CSS and agent
+tooling interactively. See [create-pracht](/docs/cli#create-pracht) for
+all flags. For example, to start a second project with file-based routes
+on Cloudflare Workers, run this from the parent directory.
+
+```sh
+pnpm create pracht my-site --adapter=cf --router=pages --yes
+```
+
+With the [pages router](/docs/pages-router), edit `src/pages/index.tsx` instead.
+You can eject to a manifest later for per-route shells or middleware,
+explicit route ids, path-prefix groups, or webhook ISG.
 
 ## Project structure
 
@@ -111,33 +139,10 @@ To use `tsc` instead, install `typescript` and replace `tsrs` with `tsc` in the
 
 ## Development
 
-```sh
-cd my-app
-pnpm dev
-```
-
-Open `http://localhost:3000` and edit the first page: `src/routes/home.tsx`
-with the manifest router, `src/pages/index.tsx` with the pages router. The
-browser updates on save. Set `--port` or `PORT` to use another port.
-
-The dev script generates typed routes, API calls, and capabilities before
-starting, then keeps those types current while you edit. Run `pnpm typecheck`
-locally or in CI to regenerate the app types and check both server and browser
-code. After `--skip-install`, install dependencies before running either script.
-
-## Build output
-
-```sh
-pnpm build
-```
-
-The build writes `dist/client/` (static assets and prerendered SSG pages) and
-`dist/server/` (the server bundle in the shape your adapter needs). For a
-Node.js target, run the server directly:
-
-```sh
-node dist/server/server.js
-```
+`pnpm dev` generates typed routes, API calls and capabilities before starting
+the server and keeps them current while you edit. Set `--port` or `PORT` to
+change the port. After `--skip-install`, install dependencies before starting
+development or running `pnpm typecheck`.
 
 ## Deploy
 

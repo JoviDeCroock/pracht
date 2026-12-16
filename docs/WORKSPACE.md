@@ -3,6 +3,14 @@
 This repo implements the monorepo layout
 described in `VISION_MVP.md`.
 
+## Quick start fixture
+
+The public quick start follows `pnpm create pracht my-app --yes`. Keep its
+first edit in sync with `createHomeRoute`, the home manifest entry and the
+Node scripts in `packages/start/src/index.js`. It demonstrates a build-time
+loader by reading the heading back from `dist/client/index.html`. The CLI
+reference covers optional flags and other targets.
+
 ## Toolchain
 
 | Pin | Where | Value |
