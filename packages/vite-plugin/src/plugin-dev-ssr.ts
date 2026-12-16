@@ -261,6 +261,7 @@ export function createDevSSRMiddleware(
   const devBase = server.config.base || "/";
   const withDevBase = (path: string): string =>
     devBase === "/" || !path.startsWith("/") ? path : `${devBase}${path.slice(1)}`;
+  const pageRequests: DevtoolsPageRequest[] = [];
   let warnedDevtoolsCollision = false;
   let warnedLlmsTxtCollision = false;
   const markdownPlans = createDevMarkdownPlanCache(server);
@@ -268,7 +269,6 @@ export function createDevSSRMiddleware(
   // `onCapabilityAudit` option below, which the runtime already calls for every
   // capability dispatch on every transport (HTTP, WebMCP, remote MCP, and
   // nested `invokeCapability()` composition).
-  const pageRequests: DevtoolsPageRequest[] = [];
   const agentTraffic = createAgentTrafficBuffer();
   const errors = createDevErrorBuffer();
   devErrors.set(server, errors);
@@ -526,7 +526,8 @@ export function createDevSSRMiddleware(
 
       if (timings.page) {
         const { page, mw, loader, render } = timings;
-        pageRequests.unshift({
+        // Publish immediately so a long-lived stream is visible while open.
+        const pageRequest: DevtoolsPageRequest = {
           at: Date.now(),
           pattern: page.pattern,
           kind: page.kind,
@@ -534,8 +535,13 @@ export function createDevSSRMiddleware(
           mw,
           loader,
           render,
-        });
+        };
+        pageRequests.unshift(pageRequest);
         if (pageRequests.length > 50) pageRequests.pop();
+        // Vite can still replace the response if an HTML transform fails.
+        res.once("finish", () => {
+          pageRequest.status = res.statusCode;
+        });
       }
 
       // A 404 from the runtime normally falls through to Vite (which has

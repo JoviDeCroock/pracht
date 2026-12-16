@@ -1209,10 +1209,6 @@ export async function renderPage<TContext>(
     let terminal = pageTerminal;
     let chainStart = 0;
     if (timings) {
-      timings.page = {
-        pattern: match.route.path,
-        kind: ctx.isRouteStateRequest ? "state" : "document",
-      };
       terminal = async () => {
         const terminalStart = performance.now();
         try {

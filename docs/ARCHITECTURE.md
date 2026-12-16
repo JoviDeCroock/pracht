@@ -386,9 +386,11 @@ exist at all (they 404), rather than existing and reporting nothing.
   each route's active WebMCP tools. Apps that register capabilities additionally
   get a Capabilities table with the inverse route mapping and an Agents traffic log.
 - Recent page requests are scoped to one dev middleware instance. The runtime
-  marks its existing timing collector with the matched pattern and response
-  kind. After dispatch, the plugin keeps the latest 50 page responses, newest
-  first, with status, UTC timestamp and available phase durations. No request
+  records the initial route pattern and request kind at dispatch, before
+  redirects or fallback rendering. The plugin keeps the latest 50 responses,
+  newest first, with status, UTC timestamp and available phase durations.
+  Streams appear while open. If a dev transform fails, the entry reflects
+  the status sent by the error handler. No request
   URLs or payloads are retained. The HTML view opts into a five-second meta
   refresh with `?live=1`.
 - `GET /_pracht.json` includes `pageRequests` and the `agentTraffic` field

@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { Writable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ViteDevServer } from "vite";
 import { describe, expect, it, vi } from "vitest";
@@ -58,6 +60,8 @@ function createStubServer(serverMod: ReturnType<typeof createServerMod>) {
     config: { logger: { error: vi.fn(), warn }, root: "/tmp/pracht-devtools-test" },
     ssrFixStacktrace: () => {},
     ssrLoadModule: async (id: string) => {
+      if (id === "@pracht/core/error-overlay")
+        return { buildErrorOverlayHtml: () => "<html>Error</html>" };
       if (id === "@pracht/core/server") return frameworkServer;
       if (id === "@pracht/core/devtools") return devtoolsModule;
       if (id === PRACHT_SERVER_MODULE_ID) return serverMod;
@@ -81,11 +85,20 @@ function createRequest(url: string): IncomingMessage {
 function createResponse() {
   const headers: Record<string, string> = {};
   const state = { body: "", ended: false, statusCode: 0 };
-  const res = {
-    end(body?: unknown) {
-      state.body = String(body ?? "");
+  const stream = new Writable({
+    write(chunk, _encoding, done) {
+      state.body += chunk.toString();
+      done();
+    },
+    final(done) {
       state.ended = true;
       state.statusCode = res.statusCode;
+      done();
+    },
+  });
+  const res = Object.assign(stream, {
+    getHeader(name: string) {
+      return headers[name.toLowerCase()];
     },
     getHeaderNames() {
       return Object.keys(headers);
@@ -97,7 +110,7 @@ function createResponse() {
       headers[name.toLowerCase()] = String(value);
     },
     statusCode: 200,
-  };
+  });
 
   return { headers, res: res as unknown as ServerResponse, state };
 }
@@ -192,6 +205,33 @@ describe("dev middleware /_pracht devtools route", () => {
     });
   });
 
+  it.each([false, true])(
+    "records the 500 sent after a failed HTML transform (streaming=%s)",
+    async (streaming) => {
+      const { server } = createStubServer(
+        createServerMod({
+          routes: [route("/items/:id", "./routes/home.tsx", { streaming })],
+        }),
+      );
+      const transform = vi
+        .spyOn(server, "transformIndexHtml")
+        .mockRejectedValueOnce(new Error("Broken transform"));
+      const middleware = createDevSSRMiddleware(server);
+      const page = createResponse();
+      const finished = once(page.res, "finish");
+      await middleware(createRequest("/items/123"), page.res, vi.fn());
+      await finished;
+      expect(page.state.statusCode).toBe(500);
+      expect(transform.mock.calls[0][1].includes("data-pracht-stream-prefix-end")).toBe(streaming);
+
+      const history = createResponse();
+      await middleware(createRequest(DEVTOOLS_JSON_PATH), history.res, vi.fn());
+      expect(JSON.parse(history.state.body).pageRequests).toEqual([
+        expect.objectContaining({ pattern: "/items/:id", kind: "document", status: 500 }),
+      ]);
+    },
+  );
+
   it("keeps bounded, per-server page timings without request values", async () => {
     const mod = createServerMod({ routes: [route("/items/:id", "./routes/home.tsx")] });
     const { server } = createStubServer(mod);
@@ -202,7 +242,7 @@ describe("dev middleware /_pracht devtools route", () => {
       return state.body;
     }
     for (let i = 0; i < 50; i++) await read("/items/private?search=secret");
-    await read("/items/private?_data=1");
+    expect(JSON.parse(await read("/items/private?_data=1")).data).toEqual({ ok: true });
     const { pageRequests } = JSON.parse(await read(DEVTOOLS_JSON_PATH));
     expect(pageRequests).toHaveLength(50);
     expect(pageRequests[0]).toMatchObject({

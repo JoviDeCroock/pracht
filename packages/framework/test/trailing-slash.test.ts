@@ -1,5 +1,6 @@
 import { h } from "preact";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PrachtPhaseTimings } from "../src/runtime-timing.ts";
 
 /**
  * `pracht({ trailingSlash })` sets `__PRACHT_TRAILING_SLASH__` in every
@@ -167,6 +168,19 @@ describe("redirect locations", () => {
 });
 
 describe('server runtime under trailingSlash: "never"', () => {
+  it("records the matched page before redirecting", async () => {
+    const { app, server } = await createApp("never");
+    const timings: PrachtPhaseTimings = {};
+    const response = await server.handlePrachtRequest({
+      app,
+      registry: {},
+      request: new Request("https://example.com/blog/post/"),
+      timings,
+    });
+    expect(response.status).toBe(308);
+    expect(timings.page).toEqual({ pattern: "/blog/:slug", kind: "document" });
+  });
+
   it("redirects the slashed spelling and keeps the root", async () => {
     const { request } = await createApp("never");
     const response = await request("/about/?ref=1");
