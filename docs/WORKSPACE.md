@@ -372,7 +372,9 @@ name each `package.json` `exports` subpath exposes, with its kind (`function`,
 their declared call signatures in overload order. TypeScript supplies the
 visible overloads, excluding implementation signatures. Printing the declared
 types keeps app-dependent aliases like `RouteDataFor<TRoute>` intact even
-when the report has no app registration. Inferred returns, changes inside a
+when the report has no app registration. For a callable specialized with type
+arguments, the report uses the checked signature so those arguments appear
+in the parameters and return type. Inferred returns, changes inside a
 referenced type and constructor signatures still need consumer type tests.
 The report lists every subpath,
 including the ones only generated code imports (`islands-client`,

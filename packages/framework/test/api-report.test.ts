@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
 
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import {
   API_REPORT_PATH,
   describeApiReportDrift,
+  describeCall,
   diffApiReports,
   generateApiReport,
 } from "../scripts/api-report.ts";
@@ -21,9 +23,29 @@ describe("@pracht/core API report", () => {
     );
     expect(actual).toContain("route#2: (path: string, config: RouteConfig): RouteDefinition");
     expect(actual).not.toContain("route#3:");
+    expect(actual).toMatch(/IslandCaptureContext#1: .*value: IslandCapture \| null/);
     if (actual !== expected) {
       throw new Error(describeApiReportDrift(expected, actual));
     }
+  });
+
+  it("distinguishes concrete arguments of the same callable type", () => {
+    const file = ts.createSourceFile(
+      "calls.ts",
+      `interface Callable<T> { (value: T): T }
+       declare const text: Callable<string>, count: Callable<number>;`,
+      ts.ScriptTarget.Latest,
+    );
+    const options = { noLib: true, types: [] };
+    const host = ts.createCompilerHost(options);
+    host.getSourceFile = (name) => (name === file.fileName ? file : undefined);
+    const checker = ts.createProgram([file.fileName], options, host).getTypeChecker();
+    const statement = file.statements.find(ts.isVariableStatement)!;
+    const signatures = statement.declarationList.declarations.map((variable) => {
+      const [call] = checker.getTypeAtLocation(variable.name).getCallSignatures();
+      return describeCall(checker, call!);
+    });
+    expect(signatures).toEqual(["(value: string): string", "(value: number): number"]);
   });
 
   it("shows a changed overload even when the export name and kind stay the same", () => {

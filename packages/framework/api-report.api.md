@@ -1233,7 +1233,7 @@ ISGSnapshotRejection: interface
 InvokeCapabilityContext: interface
 IslandCapture: interface
 IslandCaptureContext: const
-IslandCaptureContext#1: (props: RenderableProps<P>, context?: any): ComponentChildren
+IslandCaptureContext#1: (props: RenderableProps<{ value: IslandCapture | null; children?: ComponentChildren; }, any>, context?: any): ComponentChildren
 IslandDescriptor: interface
 IslandProps: interface
 IslandStrategy: type

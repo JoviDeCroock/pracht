@@ -198,9 +198,18 @@ const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind
  * source types preserves Register-dependent aliases that would resolve to
  * unknown in this program and keeps inferred Preact types out of the report.
  */
-function describeCall(checker: ts.TypeChecker, call: ts.Signature): string {
+export function describeCall(checker: ts.TypeChecker, call: ts.Signature): string {
   const declaration = call.getDeclaration();
   if (!declaration) return "<inferred>";
+  // Instantiating a callable type reuses its declaration. Only the checked
+  // signature knows the type arguments bound by the exported value.
+  if (checker.getSignatureFromDeclaration(declaration) !== call) {
+    return checker.signatureToString(
+      call,
+      undefined,
+      ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope,
+    );
+  }
   const { typeParameters, parameters, type } = declaration;
   const source = declaration.getSourceFile();
   const print = (node: ts.Node) =>
