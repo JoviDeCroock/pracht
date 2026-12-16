@@ -3,7 +3,7 @@ title: Forms
 lead: Submit forms to API routes or shared capabilities, show field errors, and provide a retry form for visitors without JavaScript.
 ---
 
-This recipe builds a contact form that posts to an API route, shows field errors, and keeps working with JavaScript disabled.
+This contact form posts to an API route, shows field errors, and works with JavaScript disabled. If you also need a typed client for the same operation, [choose a form target](/docs/data-loading#where-should-the-code-go) before writing a handler.
 
 ## 1. Write the API route
 

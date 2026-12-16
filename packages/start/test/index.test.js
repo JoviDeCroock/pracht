@@ -258,6 +258,12 @@ if (command === "run typegen") {
     expect(packageJson).not.toContain("tailwindcss");
 
     const agents = await readFile(join(targetDir, "AGENTS.md"), "utf-8");
+    for (const guide of [readme, agents]) {
+      expect(guide).toContain("loader` in `src/routes/home.tsx");
+      expect(guide).toContain('render: "ssr"');
+      expect(guide).toContain("provides its own endpoint");
+      expect(guide).toContain("Use an API route for a webhook");
+    }
     // Every id named in the conventions has to exist in the scaffold that was
     // just generated. The manifest scaffold declares `id: "home"`.
     expect(agents).toContain('`<Link route="home">`');
@@ -702,6 +708,10 @@ if (command === "run typegen") {
     expect(homeRoute).not.toContain("src/api/*.ts");
     expect(readme).toContain("dist/client");
     expect(readme).not.toContain("src/api/health.ts");
+    for (const guide of [readme, agentInstructions]) {
+      expect(guide).toContain("send writes to an external service");
+      expect(guide).not.toContain("HTTP-exposed capability");
+    }
     expect(agentInstructions).not.toContain("generate middleware");
     expect(agentInstructions).not.toContain("generate api");
     expect(agentInstructions).not.toContain("--expose http");
@@ -941,6 +951,8 @@ if (command === "run typegen") {
     // scaffold gets — carries the same convention for human readers, with the
     // same router-derived id.
     const pagesReadme = await readFile(join(targetDir, "README.md"), "utf-8");
+    expect(pagesReadme).toContain('RENDER_MODE = "ssr"');
+    expect(pagesReadme).toContain("loader` in `src/pages/index.tsx");
     expect(pagesReadme).toContain('`<Link route="index">`');
     expect(pagesReadme).not.toContain('`<Link route="home">`');
 

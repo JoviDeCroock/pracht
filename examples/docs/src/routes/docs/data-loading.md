@@ -1,7 +1,30 @@
 ---
 title: Data loading
-lead: Fetch data in server loaders, stream or defer slow values, handle loader errors, and change data through API routes with `<Form>`.
+lead: Choose a loader, capability, or API route for your data. Load a page, submit a form, and refresh the results.
 ---
+
+## Where should the code go?
+
+Start with the page. For a reading list, load the books in the page's `loader`.
+Call your database or service there directly. You can render the list without
+creating an endpoint for the browser to fetch. The starter home page uses
+`ssg`, so its loader runs at build time. For a list that changes after each
+save, [switch that route to `ssr`](/docs/rendering#ssr--server-side-rendering).
+
+| What you want to do | Where to put it | What you get |
+| --- | --- | --- |
+| Display books on a page | [Route loader](#loaders) | The page receives the books as `data`. |
+| Show the signed-in reader across several pages | [Shell loader](#shell-loaders) | Pages in that shell share the reader data. |
+| Save a book from a form and a toolbar button | [Capability](/docs/capabilities) with `effect: "write"` and `expose: { http: true }` | The form and typed client call one handler. A successful browser call revalidates the active page by default. |
+| Download the list as CSV or receive a webhook | [API route](/docs/api-routes) | You control the HTTP method, headers, status, and response body. |
+
+For a form that already posts to an API route, keep its URL and use
+[`<Form action>`](#mutations). For a shared operation, use
+[`<Form capability>`](/docs/recipes/first-workflow). The capability supplies its
+own HTTP endpoint. You can use it without enabling any agent tools.
+
+A [static export](/docs/adapters/static) runs page loaders at build time.
+Send writes to a separate service or choose a server adapter.
 
 ## Loaders
 
@@ -391,9 +414,10 @@ details in development; it is ignored when `NODE_ENV=production`.
 
 ## Mutations
 
-Send writes to an [API route](/docs/api-routes) with `<Form>`. It posts over
-`fetch` without a page reload, exposes the pending state through
-`useNavigation()`, and submits natively before JavaScript loads.
+Use `<Form action>` when your [API route](/docs/api-routes) decides where to
+redirect after a write. The form submits natively before JavaScript loads.
+After hydration it uses `fetch` and exposes the pending state through
+`useNavigation()`.
 
 ```ts [src/api/projects.ts]
 import { redirect } from "@pracht/core";
@@ -416,7 +440,7 @@ export async function POST({ request, context }: ApiRouteArgs) {
 ```
 
 ```tsx [src/routes/projects.tsx]
-import { Form, useNavigation, useRouteData } from "@pracht/core";
+import { Form, useNavigation, useRouteData, type LoaderArgs } from "@pracht/core";
 
 export async function loader({ context }: LoaderArgs) {
   return { projects: await context.db.projects.all() };
@@ -480,7 +504,3 @@ Route modules also set their document's `<head>` and HTTP headers from loader da
 Files in `src/api/` export named HTTP method handlers that return a
 `Response`, share the page routes' context, and never reach the client bundle.
 See [API routes](/docs/api-routes) and [API validation](/docs/api-validation).
-
-For an operation agents can call too, define a [capability](/docs/capabilities):
-one contract becomes an HTTP endpoint, a WebMCP page tool, and a remote MCP
-tool.

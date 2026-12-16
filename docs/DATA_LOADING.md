@@ -3,6 +3,14 @@
 Pracht provides a unified data loading model that works across all rendering modes.
 Loaders fetch data and client hooks provide reactive access.
 
+The public data-loading guide owns the choice between page data, shared
+operations and HTTP handlers. Link readers to its “Where should the code go?”
+section from the quick start and forms recipe. Keep the starter README and
+agent instructions in sync through `dataGuide()` in `packages/start/src/index.js`.
+An HTTP-exposed capability already supplies its endpoint. A hand-written API
+route is useful for a caller-defined HTTP contract, including an existing
+form action. A static export needs an external service for writes.
+
 ---
 
 ## Loaders
