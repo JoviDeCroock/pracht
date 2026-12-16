@@ -192,6 +192,36 @@ describe("dev middleware /_pracht devtools route", () => {
     });
   });
 
+  it("keeps bounded, per-server page timings without request values", async () => {
+    const mod = createServerMod({ routes: [route("/items/:id", "./routes/home.tsx")] });
+    const { server } = createStubServer(mod);
+    const middleware = createDevSSRMiddleware(server);
+    async function read(path: string) {
+      const { res, state } = createResponse();
+      await middleware(createRequest(path), res, vi.fn());
+      return state.body;
+    }
+    for (let i = 0; i < 50; i++) await read("/items/private?search=secret");
+    await read("/items/private?_data=1");
+    const { pageRequests } = JSON.parse(await read(DEVTOOLS_JSON_PATH));
+    expect(pageRequests).toHaveLength(50);
+    expect(pageRequests[0]).toMatchObject({
+      pattern: "/items/:id",
+      kind: "state",
+      status: 200,
+      loader: expect.any(Number),
+    });
+    expect(pageRequests[1].kind).toBe("document");
+    expect(JSON.stringify(pageRequests)).not.toMatch(/private|secret/);
+    const html = await read(DEVTOOLS_PATH + "?live=1");
+    expect(html).toContain('http-equiv="refresh"');
+    expect(html).toContain("Recent page requests");
+    expect(html).toContain("<td>state</td>");
+    expect(await read(DEVTOOLS_PATH)).not.toContain('http-equiv="refresh"');
+    const fresh = await runMiddleware(server, DEVTOOLS_JSON_PATH);
+    expect(JSON.parse(fresh.state.body).pageRequests).toEqual([]);
+  });
+
   it("reports an unusable MCP OAuth verifier as blocked", async () => {
     const serverMod = createServerMod({
       agents: {

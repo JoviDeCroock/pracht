@@ -7,6 +7,8 @@
  */
 
 export interface PrachtPhaseTimings {
+  /** Matched pattern and response kind for the dev server's page history. */
+  page?: { pattern: string; kind: "state" | "document" };
   /** Milliseconds spent in the middleware chain, excluding loader and render. */
   mw?: number;
   /** Milliseconds spent awaiting the route loader. */

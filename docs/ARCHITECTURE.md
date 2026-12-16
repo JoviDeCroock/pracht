@@ -385,7 +385,13 @@ exist at all (they 404), rather than existing and reporting nothing.
   source file), with links to navigable routes. The page-route table includes
   each route's active WebMCP tools. Apps that register capabilities additionally
   get a Capabilities table with the inverse route mapping and an Agents traffic log.
-- `GET /_pracht.json` serves the same data as JSON, plus the `agentTraffic` field
+- Recent page requests are scoped to one dev middleware instance. The runtime
+  marks its existing timing collector with the matched pattern and response
+  kind. After dispatch, the plugin keeps the latest 50 page responses, newest
+  first, with status, UTC timestamp and available phase durations. No request
+  URLs or payloads are retained. The HTML view opts into a five-second meta
+  refresh with `?live=1`.
+- `GET /_pracht.json` includes `pageRequests` and the `agentTraffic` field
   described below. Its loopback-only `?diagnostics=1` projection serves recent
   server request errors and the same traffic before loading the graph, for the
   authoring MCP's `get_runtime_diagnostics` tool. See [MCP.md](MCP.md#live-development-diagnostics)
