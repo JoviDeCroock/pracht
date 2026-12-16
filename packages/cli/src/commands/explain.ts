@@ -96,13 +96,24 @@ function loaderLocation(file: string | undefined, hint: boolean | undefined) {
   return hint ? file : "unknown";
 }
 
+function describeIsgDocument(route: ResolvedRoute) {
+  const dynamic = route.segments.some(({ type }) => type === "param" || type === "catchall");
+  if (!dynamic) {
+    return "Build renders HTML. The host refreshes cached pages under the revalidation policy.";
+  }
+  if (route.hasStaticPaths === false) {
+    return "No getStaticPaths() export. The server renders this path on every request without ISG caching.";
+  }
+  return "Only paths returned by getStaticPaths() are built and revalidated. The server renders other paths on every request.";
+}
+
 export function describeLifecycle(route: ResolvedRoute, staticTarget: boolean) {
   const mode = route.render ?? "ssr";
   const hydration = route.hydration ?? "full";
   const document = {
     ssr: "Server renders HTML on request.",
     ssg: "Build renders HTML for prerendered paths.",
-    isg: "Build renders HTML. The host refreshes cached pages under the revalidation policy.",
+    isg: describeIsgDocument(route),
     spa: "The document supplies a shell. The browser renders the page.",
   }[mode];
   const browser = {
@@ -114,20 +125,17 @@ export function describeLifecycle(route: ResolvedRoute, staticTarget: boolean) {
     none: "No page hydration.",
   }[hydration];
 
-  if (hydration !== "full") {
+  if (staticTarget || hydration !== "full") {
     return {
       document,
       browser,
-      navigation: "Load a document by default. Islands navigation can swap HTML when enabled.",
-      revalidation: "Reload the document for fresh HTML.",
-    };
-  }
-  if (staticTarget) {
-    return {
-      document,
-      browser,
-      navigation: "Use generated route state when needed. No runtime server.",
-      revalidation: "Rebuild to publish new data.",
+      navigation:
+        hydration === "full"
+          ? "Use generated route state when needed. No runtime server."
+          : "Load a document by default. Islands navigation can swap HTML when enabled.",
+      revalidation: staticTarget
+        ? "Rebuild and publish the site to update the data."
+        : "Reload the document for fresh HTML.",
     };
   }
 
@@ -136,7 +144,9 @@ export function describeLifecycle(route: ResolvedRoute, staticTarget: boolean) {
     route.loaderFile ||
     route.hasHead !== false ||
     route.middleware.length;
-  const reuse = route.hasShellLoader ? " Reuse loaded shell data within the same shell." : "";
+  const reuse = route.hasShellLoader
+    ? " The first navigation after an SSG or ISG document loads fresh shell data even within the same shell. Later navigations in that shell reuse the visitor’s data."
+    : "";
   const navigation = needsState
     ? "Fetch JSON from the server unless already cached."
     : route.hasShellLoader

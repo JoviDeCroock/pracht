@@ -46,3 +46,20 @@ it("matches concrete pages-router URLs without running loaders", () => {
   expect(missing.status).toBe(1);
   expect(JSON.parse(missing.stderr).error).toContain("No page matches");
 }, 30000);
+
+it("explains an ISG path with no getStaticPaths export", () => {
+  const cwd = createRepoTempDir("explain-isg-");
+  writeInspectableManifestApp(cwd);
+  writeProjectFile(
+    cwd,
+    "src/routes.ts",
+    `import { defineApp, route, timeRevalidate } from "@pracht/core";
+export const app = defineApp({ routes: [
+  route("/posts/:id", "./routes/post.tsx", { render: "isg", revalidate: timeRevalidate(60) }),
+] });`,
+  );
+  writeProjectFile(cwd, "src/routes/post.tsx", "export function Component() { return null; }");
+  const report = JSON.parse(runCli(["explain", "/posts/42", "--json"], { cwd }).stdout);
+  expect(report.lifecycle.document).toContain("every request");
+  expect(report.lifecycle.document).not.toContain("cached pages");
+});

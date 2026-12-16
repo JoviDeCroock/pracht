@@ -19,7 +19,13 @@ together. See [MCP.md](MCP.md) for the MCP tool surface agents use to drive them
 `pracht explain <path> [--json]` uses the graph-only Vite server and
 `matchAppRoute` on an app-relative path. It reads loader hints without
 invoking loaders. It describes the expected lifecycle, independent of any
-specific browser cache or request. An analyzed or budgeted build writes
+specific browser cache or request. Dynamic ISG advice uses the export hint
+without calling `getStaticPaths()`. Only paths enumerated at build time
+participate in ISG. On server deployments the router fetches visitor shell
+data on the first navigation after an SSG or ISG document. Static exports
+need a new build to update data in every hydration mode.
+
+An analyzed or budgeted build writes
 `dist/server/route-sizes.json`. Matching by pattern, render and hydration
 prevents reusing a measurement across mode changes. Rebuild after code edits.
 
