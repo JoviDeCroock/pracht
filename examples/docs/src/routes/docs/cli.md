@@ -186,7 +186,17 @@ Validate app wiring and report missing files or configuration drift:
 ```sh
 pracht doctor
 pracht doctor --json
+pracht doctor --adapter static
 ```
+
+Use `--adapter` with `node`, `cloudflare`, `netlify`, `vercel` or `static`
+to check a move before editing Vite config. For example, `--adapter static`
+lists the pages and endpoints that still need a server. Other targets
+report adapter dependencies and platform-specific ISG considerations.
+
+The check uses your current app graph. After switching, build and test
+the [deployment](/docs/deployment) to exercise platform bindings and
+conditional configuration.
 
 It checks:
 

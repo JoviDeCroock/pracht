@@ -6,6 +6,18 @@ handling and pracht's Web Request/Response interface.
 
 ---
 
+## Checking a prospective adapter
+
+`pracht doctor --adapter <target>` forces live graph resolution in either
+router. It selects the requested target for static export checks and
+Wrangler checks without loading a second Vite config. Missing adapter
+dependencies, missing conventional Wrangler config and per-platform ISG
+guidance are advisory. A graph resolution failure or incompatible static
+surface blocks the check. Every proposed target must satisfy the resolved
+app constraints, including those from `_app.config.ts`. Plain doctor and
+verify use the configured target. This check cannot simulate bindings or
+conditional application code.
+
 ## Architecture
 
 ```

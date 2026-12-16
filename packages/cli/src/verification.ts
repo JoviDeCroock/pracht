@@ -1,3 +1,4 @@
+import type { AdapterTarget } from "./commands/preview.js";
 import { resolve } from "node:path";
 
 import { displayPath, readProjectConfig, resolveProjectPath } from "./project.js";
@@ -44,8 +45,8 @@ export interface VerificationReport {
   scope: string;
 }
 
-export async function runDoctor(root: string): Promise<DoctorReport> {
-  const report = await runVerification(root);
+export async function runDoctor(root: string, adapter?: AdapterTarget): Promise<DoctorReport> {
+  const report = await runVerification(root, { adapter });
 
   return {
     checks: report.checks,
@@ -57,7 +58,7 @@ export async function runDoctor(root: string): Promise<DoctorReport> {
 
 export async function runVerification(
   root: string,
-  options: { changed?: boolean } = {},
+  options: { changed?: boolean; adapter?: AdapterTarget } = {},
 ): Promise<VerificationReport> {
   const project = readProjectConfig(root);
   const checks: Check[] = [];
@@ -96,7 +97,11 @@ export async function runVerification(
   // is reported below.
   let liveGraph: LiveGraphResult | undefined;
   if (project.mode === "pages") {
-    collectPagesVerification(project, checks, { changedFiles: frameworkFiles, scope });
+    collectPagesVerification(project, checks, {
+      changedFiles: frameworkFiles,
+      scope,
+      adapter: options.adapter,
+    });
   } else {
     liveGraph = await tryResolveLiveGraph(
       project.root,
@@ -117,10 +122,10 @@ export async function runVerification(
 
   collectApiVerification(project, checks, { changedFiles: frameworkFiles, scope });
   collectEnvLeakVerification(project, checks, { scope });
-  collectPackageChecks(project, checks, packageJsonPath);
+  collectPackageChecks(project, checks, packageJsonPath, options.adapter);
   collectTypeScriptConfigChecks(project, checks);
   collectBudgetChecks(project, checks);
-  await collectGraphChecks(project, checks, liveGraph);
+  await collectGraphChecks(project, checks, liveGraph, options.adapter);
 
   // A graph that dev and build cannot resolve either (an unknown shell, a
   // throwing manifest) must not pass silently behind the text fallback. It is
