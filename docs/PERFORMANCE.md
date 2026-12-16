@@ -328,13 +328,15 @@ pracht build --analyze
 Route / chunk                        Gzip     Raw
 /dashboard (ssr)
   /assets/dashboard-BCIbC3P5.js      744b   1.3kb
+    ↳ route ./routes/dashboard.tsx
   /assets/app-CyBulJul.js            257b    447b
+    ↳ shell ./shells/app.tsx
   total (incl. shared)             13.1kb  32.0kb
 / (ssg)
   /assets/public-CK2L2x0w.js         242b    385b
   /assets/home-DYMkGJUW.js           195b    247b
   total (incl. shared)             12.5kb  30.9kb
-shared entry (all routes)
+shared entry (full hydration)
   /assets/vendor-Ccfg_lMj.js        5.8kb  14.2kb
   /assets/client-UTS10mkg.js        3.8kb  10.0kb
   total                            12.1kb  30.3kb
@@ -346,7 +348,7 @@ shared entry (all routes)
 - The **total row** includes the shared entry chunks, because that is what a
   visitor downloads on a cold load of that route.
 - **Shared entry chunks** (the client runtime and the `vendor` Preact chunk)
-  are broken out separately — every route pays for them once.
+  are broken out separately — each fully hydrated route pays for them once.
 - Sizes are raw bytes and gzip (via `node:zlib` at the default level). Routes
   are sorted by total gzip size, descending. Colors respect `NO_COLOR`.
 - **Islands routes** (`hydration: "islands"`, see [ISLANDS.md](ISLANDS.md))
@@ -354,6 +356,12 @@ shared entry (all routes)
   load the shared client entry, so their total excludes it. Island chunks are
   an upper bound (every island in the app), since per-page usage is only known
   at render time. `hydration: "none"` routes report `0b`.
+
+Each chunk has `sources` with the kind and file of each entry whose
+static import closure contains the chunk. The text view shows up to three.
+Measurement is cached by URL, attribution is scoped to the page, and shared
+entry dependencies appear once in the full-hydration shared section.
+Islands use their own bootstrap and module roots even for overlapping URLs.
 
 ### JSON output
 

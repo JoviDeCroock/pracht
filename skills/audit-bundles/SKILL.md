@@ -1,6 +1,6 @@
 ---
 name: audit-bundles
-version: 1.2.1
+version: 1.3.0
 description: |
   Analyze a pracht production build for client bytes per route, heavy vendor
   chunks, and large dependencies, and recommend code-splitting and prefetch
@@ -35,6 +35,10 @@ mode) it emits the transitive client JS chunks with raw and gzip sizes
 `totalGzipBytes`), and the shared entry chunks broken out (`shared`), sorted by
 total gzip descending. A stale `dist/` produces misleading numbers — rebuild,
 don't reuse.
+
+Start with each chunk’s `sources` list. Follow the named route, shell or island
+imports to locate the dependency. Count a URL once even if several roots
+include it. For older reports without attribution, use the manifest below.
 
 Exit-code footgun: when configured budgets fail, `pracht build --analyze
 --json` sets a nonzero exit code while still printing valid JSON on stdout.

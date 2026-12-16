@@ -146,6 +146,30 @@ describe("collectBundleReport", () => {
     expect(home.totalGzipBytes).toBe(gzipSize(HOME_JS) + report.shared.gzipBytes);
   });
 
+  it("attributes a chunk to all importing roots per route and counts its bytes once", () => {
+    const report = collectBundleReport({
+      clientDir: createClientDirFixture({ "assets/chart.js": CHART_JS }),
+      clientEntryJs: [],
+      jsManifest: {
+        "src/routes/a.tsx": ["/assets/chart.js"],
+        "src/routes/b.tsx": ["/assets/chart.js"],
+        "src/shell.tsx": ["/assets/chart.js"],
+      },
+      routes: [
+        { path: "/a", file: "./routes/a.tsx", shellFile: "./shell.tsx" },
+        { path: "/b", file: "./routes/b.tsx" },
+      ],
+    });
+    const [a, b] = report.routes;
+    expect(a.totalGzipBytes).toBe(gzipSize(CHART_JS));
+    expect(a.chunks[0].sources).toEqual([
+      { kind: "shell", file: "./shell.tsx" },
+      { kind: "route", file: "./routes/a.tsx" },
+    ]);
+    expect(b.chunks[0].sources).toEqual([{ kind: "route", file: "./routes/b.tsx" }]);
+    expect(formatBundleReport(report)).toContain("↳ shell ./shell.tsx");
+  });
+
   it("resolves route files through suffix matching like the runtime manifest", () => {
     const report = createFixtureReport();
     // Route files were "./routes/home.tsx" while manifest keys are
@@ -198,6 +222,11 @@ describe("collectBundleReport", () => {
       "/assets/islands-client.js",
       "/assets/vendor.js",
     ]);
+    expect(home?.chunks.find((c) => c.url === "/assets/vendor.js")?.sources).toEqual([
+      { kind: "bootstrap", file: "virtual:pracht/islands-client" },
+      { kind: "island", file: "/src/islands/Counter.tsx" },
+    ]);
+    expect(report.shared.chunks.every((c) => c.sources[0].kind === "client")).toBe(true);
     // The full client runtime entry is never loaded by islands routes.
     expect(home?.chunks.map((chunk) => chunk.url)).not.toContain("/assets/entry.js");
     expect(home?.totalGzipBytes).toBe(home?.routeGzipBytes);
@@ -264,7 +293,7 @@ describe("formatBundleReport", () => {
     expect(lines[0]).toMatch(/^Route \/ chunk\s+Gzip\s+Raw$/);
     expect(output).toContain("/dashboard (spa)");
     expect(output).toContain("/ (ssg)");
-    expect(output).toContain("shared entry (all routes)");
+    expect(output).toContain("shared entry (full hydration)");
     expect(output).toContain("total (incl. shared)");
 
     // Routes sorted by total gzip descending.
