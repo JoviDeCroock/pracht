@@ -196,6 +196,23 @@ It checks:
 - CLI and adapter package dependencies.
 - `tsconfig.json` does not use a `moduleResolution` that predates package `exports` (`"node"`, `"node10"`, `"classic"`), which breaks `@pracht/core` imports under `tsc` while Vite still builds.
 
+## pracht explain
+
+Use a concrete app path to see which page matches and how it loads.
+
+```sh
+pracht explain /posts/42
+pracht explain /posts/42 --json
+```
+
+The report shows the route pattern, source, middleware, shell and loader
+locations. Read the first visit and navigation lines separately. An SSG
+page can serve built HTML on reload and still request JSON on a link click.
+The command describes the configured behaviour without requesting the page.
+
+Run `pracht build --analyze` first to include the last measured gzip total.
+Rebuild after edits. Islands sizes cover all islands in the app.
+
 ## pracht inspect
 
 Print the resolved app graph:

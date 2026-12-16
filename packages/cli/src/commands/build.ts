@@ -1389,6 +1389,18 @@ async function runBuildSteps(
         islandFiles: Array.isArray(serverMod.islandFiles) ? serverMod.islandFiles : [],
         clientDir,
       });
+      // Keep the measurements beside the server manifest, outside the asset root.
+      writeFileSync(
+        resolve(root, "dist/server/route-sizes.json"),
+        JSON.stringify(
+          report.routes.map(({ path, render, hydration, totalGzipBytes }) => ({
+            path,
+            render,
+            hydration,
+            totalGzipBytes,
+          })),
+        ),
+      );
       const evaluation = hasBudgets ? evaluateBudgets(report, budgets) : null;
       const color = shouldUseColor();
 
