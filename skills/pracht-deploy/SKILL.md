@@ -1,6 +1,6 @@
 ---
 name: pracht-deploy
-version: 1.3.0
+version: 1.4.0
 description: |
   Configure a pracht adapter and deploy to Node, Cloudflare Workers, Netlify,
   Vercel, or a static host: platform config, build, Docker, and production
@@ -25,6 +25,8 @@ does not name one. Then read only that adapter's section below. Install the
 adapter if it is missing (`pnpm add @pracht/adapter-*`), run `pracht build` to
 confirm the build succeeds, smoke-test the production runtime, and never push
 to production without explicit confirmation.
+
+Before switching, run `pracht doctor --adapter <target>` with `node`, `cloudflare`, `netlify`, `vercel` or `static` and review the reported routes.
 
 MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `doctor`, and `verify` tools to the CLI.
 `pracht inspect build` needs a prior `pracht build`.

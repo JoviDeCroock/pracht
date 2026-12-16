@@ -24,7 +24,7 @@ import {
   toModuleSpecifier,
   type Check,
 } from "./verification-helpers.js";
-import { detectAdapterTarget } from "./commands/preview.js";
+import { detectAdapterTarget, type AdapterTarget } from "./commands/preview.js";
 import { DEFAULT_DECLARATION_OUT } from "./commands/typegen.js";
 import {
   findWranglerConfig,
@@ -426,7 +426,11 @@ function collectChangedManifestModuleChecks(
 export function collectPagesVerification(
   project: ProjectConfig,
   checks: Check[],
-  { changedFiles, scope }: { changedFiles: string[]; scope: string },
+  {
+    changedFiles,
+    scope,
+    adapter,
+  }: { changedFiles: string[]; scope: string; adapter?: AdapterTarget },
 ): void {
   const pagesDir = resolveProjectPath(project.root, project.pagesDir);
   if (!existsSync(pagesDir)) {
@@ -560,7 +564,7 @@ export function collectPagesVerification(
   collectPagesShellChecks(project, checks, appShells);
   collectPagesAppConfigChecks(project, checks, pages, scope);
 
-  const validMiddlewareFiles = collectPagesMiddlewareChecks(project, checks, pages, scope);
+  const validMiddlewareFiles = collectPagesMiddlewareChecks(project, checks, pages, scope, adapter);
 
   if (scope === "full") {
     checks.push(createCheck("ok", `Found pages directory at ${project.pagesDir}.`));
@@ -798,6 +802,7 @@ function collectPagesMiddlewareChecks(
   checks: Check[],
   pages: PagesFile[],
   scope: string,
+  adapter?: AdapterTarget,
 ): Set<string> {
   const validMiddlewareFiles = new Set<string>();
   const middlewareFiles = pages.filter((page) => page.kind === "middleware");
@@ -880,7 +885,7 @@ function collectPagesMiddlewareChecks(
   // On a pure static export the route-level static check already reports that
   // request middleware cannot be enforced. Reporting "it runs on every page
   // route" alongside that error would contradict it.
-  if (scope === "full" && detectAdapterTarget(project) !== "static") {
+  if (scope === "full" && (adapter ?? detectAdapterTarget(project)) !== "static") {
     checks.push(
       createCheck(
         "ok",
@@ -1277,6 +1282,7 @@ export function collectPackageChecks(
   project: ProjectConfig,
   checks: Check[],
   packageJsonPath: string,
+  target?: AdapterTarget,
 ): void {
   if (!existsSync(packageJsonPath)) {
     checks.push(createCheck("warning", "No package.json found in the current app root."));
@@ -1310,7 +1316,25 @@ export function collectPackageChecks(
   }
 
   collectCapabilitiesDependencyCheck(project, deps, checks);
-  collectCloudflareEntryCheck(project, dirname(packageJsonPath), checks);
+  if (target && !adapterPackages.includes(`@pracht/adapter-${target}`)) {
+    checks.push(
+      createCheck(
+        "warning",
+        `Before switching, install @pracht/adapter-${target} and configure it in Vite.`,
+      ),
+    );
+  }
+  if ((target ?? detectAdapterTarget(project)) === "cloudflare") {
+    if (target && !findWranglerConfig(project.root)) {
+      checks.push(
+        createCheck(
+          "warning",
+          "No standard Wrangler config found. Add one or supply cloudflareAdapter({ configPath }).",
+        ),
+      );
+    }
+    collectCloudflareEntryCheck(project, dirname(packageJsonPath), checks);
+  }
 }
 
 /**
@@ -1372,8 +1396,6 @@ function collectCapabilitiesDependencyCheck(
  * not correct.
  */
 function collectCloudflareEntryCheck(project: ProjectConfig, root: string, checks: Check[]): void {
-  if (detectAdapterTarget(project) !== "cloudflare") return;
-
   const configFile = findWranglerConfig(root);
   if (!configFile) return;
 

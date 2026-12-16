@@ -22,7 +22,7 @@ import {
   type ManifestModuleFacts,
 } from "./graph-snapshot.js";
 import { listFilesRecursively, resolveProjectPath, type ProjectConfig } from "./project.js";
-import { detectAdapterTarget } from "./commands/preview.js";
+import { detectAdapterTarget, type AdapterTarget } from "./commands/preview.js";
 import { collectMcpServingChecks } from "./verification-capabilities.js";
 import { createCheck, isModuleSource, type Check } from "./verification-helpers.js";
 import { collectStaticExportChecks } from "./verification-static.js";
@@ -70,6 +70,7 @@ export async function collectGraphChecks(
   project: ProjectConfig,
   checks: Check[],
   resolved?: LiveGraphResult,
+  target?: AdapterTarget,
 ): Promise<void> {
   const wantsConstraints =
     manifestDeclaresConstraints(project) ||
@@ -90,6 +91,7 @@ export async function collectGraphChecks(
     !wantsAgentValidation &&
     !wantsApiLoad &&
     !snapshotExists &&
+    !target &&
     !mightUseStaticExport
   ) {
     return;
@@ -109,7 +111,8 @@ export async function collectGraphChecks(
     return;
   }
   live = result.metadata.graph;
-  staticTarget = result.metadata.staticTarget;
+  staticTarget = target ? target === "static" : result.metadata.staticTarget;
+  if (target) collectPortabilityChecks(live, target, checks);
   loaderRoutePaths = result.metadata.loaderRoutePaths;
 
   // A source-level candidate can resolve to a serverful adapter (for example
@@ -147,6 +150,57 @@ export async function collectGraphChecks(
   collectStaticExportChecks(live, checks, { loaderRoutePaths, staticTarget });
   collectConstraintChecks(live, checks, result.metadata.headlessRoutePaths);
   collectSnapshotChecks(project, live, checks, snapshotExists);
+}
+
+function collectPortabilityChecks(graph: GraphSnapshot, target: AdapterTarget, checks: Check[]) {
+  checks.push(
+    createCheck(
+      "ok",
+      `Checking the current app graph for ${target}. No configuration was changed.`,
+    ),
+  );
+  if (target === "static") return;
+
+  const isg = graph.routes.filter((route) => route.render === "isg");
+  if (isg.length) {
+    const guidance = {
+      node: "Use one instance or coordinate cache updates across replicas.",
+      cloudflare: "The default Workers cache regenerates separately in each data center.",
+      netlify: "Check CDN cache tags and revalidation on the deployed function.",
+      vercel: "Check the generated prerender functions in .vercel/output.",
+    };
+    checks.push(
+      createCheck(
+        "warning",
+        `ISG on ${target} (${isg.map((route) => route.path).join(", ")}). ${guidance[target]}`,
+      ),
+    );
+  }
+  if (target === "vercel") {
+    const webhooks = isg.filter((route) => {
+      const policies = Array.isArray(route.revalidate) ? route.revalidate : [route.revalidate];
+      return policies.some((policy) => policy?.kind === "webhook");
+    });
+    if (webhooks.length) {
+      checks.push(
+        createCheck(
+          "warning",
+          `Set PRACHT_REVALIDATE_TOKEN at build time for Vercel webhook revalidation on ${webhooks.map((route) => route.path).join(", ")}.`,
+        ),
+      );
+    }
+    const markdown = graph.routes.filter(
+      (route) => route.markdown && (route.render === "ssg" || route.render === "isg"),
+    );
+    if (markdown.length) {
+      checks.push(
+        createCheck(
+          "warning",
+          `Check Markdown delivery on ${markdown.map((route) => route.path).join(", ")}. Vercel serves prerendered HTML directly.`,
+        ),
+      );
+    }
+  }
 }
 
 /** Every route declaration must point at a capability eligible for WebMCP. */
