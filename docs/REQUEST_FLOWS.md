@@ -7,6 +7,11 @@ over the wire.
 
 ---
 
+The public guide at `/docs/request-lifecycle` follows a fully hydrated Node
+route through a hard refresh, a same-shell navigation and revalidation. Keep
+its network examples aligned with the route-state headers and static export
+transport below. Use a production build when comparing dev and cached HTML.
+
 ## Key: What is a route-state request?
 
 Most client-side navigations use a shared route-state pattern. When the target

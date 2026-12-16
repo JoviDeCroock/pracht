@@ -174,16 +174,11 @@ export const app = defineApp({
 
 ## Client navigation
 
-After the first page load, the client router handles navigation between
-full-hydration routes of any render mode:
+Between fully hydrated pages, the router loads the next route module and
+fetches JSON when it needs server data. On a serverful adapter this can run
+even an SSG page's loader again. [Follow a request](/docs/request-lifecycle)
+to see the difference between a hard refresh and a link click.
 
-1. It matches the new route.
-2. It fetches the route's loader data as JSON.
-3. It renders the new route with that data.
-4. It pushes the URL to browser history.
-
-On a serverful adapter, SSG routes also get fresh loader data during client
-navigation; the static HTML serves the first load and crawlers.
 [Islands](/docs/islands#navigation) routes use full-document navigation unless
 `client.islandsNavigation` swaps them in place.
 

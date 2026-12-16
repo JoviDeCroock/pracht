@@ -86,6 +86,7 @@ export const NAV: readonly NavSection[] = [
       { href: "/docs/routing", title: "Routing", icon: "route" },
       { href: "/docs/pages-router", title: "Pages router", icon: "folders" },
       { href: "/docs/rendering", title: "Rendering modes", icon: "bolt" },
+      { href: "/docs/request-lifecycle", title: "Request lifecycle", icon: "route" },
       { href: "/docs/data-loading", title: "Data loading", icon: "server" },
       { href: "/docs/head", title: "Head and headers", icon: "heading" },
       { href: "/docs/shells", title: "Shells", icon: "layout" },
