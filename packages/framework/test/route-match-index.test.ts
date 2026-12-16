@@ -31,6 +31,24 @@ function appOf(paths: string[]): ResolvedPrachtApp {
 }
 
 describe("server route matching", () => {
+  it("matches the linear resolver after normalization without catch-alls", () => {
+    const app = appOf(["/", "/about", "/blog/:slug", "/catalog/item", "/caf%c3%a9"]);
+    for (const path of [
+      "",
+      "/",
+      "///",
+      "about",
+      "///about/",
+      "/blog//a%2Fb/",
+      "catalog//item/",
+      "/caf%C3%A9",
+      "/blog/%zz",
+      "/missing",
+    ]) {
+      expect(matchIndexedResolvedRoute(app, path), path).toEqual(matchAppRoute(app, path));
+    }
+  });
+
   it("keeps declaration order between static and dynamic routes", () => {
     const app = appOf(["/blog/:slug", "/blog/new", "/", "/*", "/about", "/docs/:page*"]);
 

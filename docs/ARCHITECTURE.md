@@ -278,8 +278,11 @@ Segment-based URL matching:
 - Dynamic segments: `/blog/:slug` matches `/blog/hello-world` with `params.slug = "hello-world"`
 - Catch-all: `/docs/*` matches `/docs/a/b/c`
 
-The router produces a flat list of resolved routes at build time. Runtime matching
-is a simple linear scan (fast enough for typical route counts).
+The client router and `matchAppRoute` scan the resolved routes in declaration
+order. The server request handler indexes those routes once per route table.
+It splits the normalized pathname once, selects candidates by length or
+segment, and checks them in declaration order. A single candidate list needs
+no merge when no catch-all can compete.
 
 ---
 
