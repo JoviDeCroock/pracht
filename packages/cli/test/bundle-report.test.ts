@@ -146,6 +146,63 @@ describe("collectBundleReport", () => {
     expect(home.totalGzipBytes).toBe(gzipSize(HOME_JS) + report.shared.gzipBytes);
   });
 
+  it("attributes a chunk to all importing roots per route and counts its bytes once", () => {
+    const report = collectBundleReport({
+      clientDir: createClientDirFixture({ "assets/chart.js": CHART_JS }),
+      clientEntryJs: [],
+      jsManifest: {
+        "src/routes/a.tsx": ["/assets/chart.js"],
+        "src/routes/b.tsx": ["/assets/chart.js"],
+        "src/shell.tsx": ["/assets/chart.js"],
+      },
+      routes: [
+        { path: "/a", file: "./routes/a.tsx", shellFile: "./shell.tsx" },
+        { path: "/b", file: "./routes/b.tsx" },
+      ],
+    });
+    const [a, b] = report.routes;
+    expect(a.totalGzipBytes).toBe(gzipSize(CHART_JS));
+    expect(a.chunks[0].sources).toEqual([
+      { kind: "shell", file: "./shell.tsx" },
+      { kind: "route", file: "./routes/a.tsx" },
+    ]);
+    expect(b.chunks[0].sources).toEqual([{ kind: "route", file: "./routes/b.tsx" }]);
+    expect(formatBundleReport(report)).toContain("↳ shell ./shell.tsx");
+  });
+
+  it("keeps shared chunk origins local to the page and bills the shared entry once", () => {
+    const url = "/assets/vendor.js";
+    const report = collectBundleReport({
+      clientDir: createClientDirFixture({ "assets/vendor.js": VENDOR_JS }),
+      clientEntryJs: [url],
+      jsManifest: { "a.tsx": [url], "b.tsx": [url], "shell.tsx": [url] },
+      routes: [
+        { path: "/a", file: "a.tsx", shellFile: "shell.tsx" },
+        { path: "/b", file: "b.tsx" },
+      ],
+    });
+    const [a, b] = report.routes;
+    const client = { kind: "client", file: "virtual:pracht/client" };
+    expect(report.shared.chunks[0].sources).toEqual([client]);
+    expect(a.sharedImports).toEqual([
+      {
+        url,
+        sources: [client, { kind: "shell", file: "shell.tsx" }, { kind: "route", file: "a.tsx" }],
+      },
+    ]);
+    expect(b.sharedImports).toEqual([{ url, sources: [client, { kind: "route", file: "b.tsx" }] }]);
+    for (const route of report.routes) {
+      expect(route.chunks).toEqual([]);
+      expect(route.routeGzipBytes).toBe(0);
+      expect(route.totalBytes).toBe(VENDOR_JS.length);
+      expect(route.totalGzipBytes).toBe(gzipSize(VENDOR_JS));
+    }
+    const output = formatBundleReport(report);
+    expect(output).toContain("/assets/vendor.js (shared)");
+    expect(output).toContain("↳ shell shell.tsx");
+    expect(output).toContain("↳ route b.tsx");
+  });
+
   it("resolves route files through suffix matching like the runtime manifest", () => {
     const report = createFixtureReport();
     // Route files were "./routes/home.tsx" while manifest keys are
@@ -198,6 +255,11 @@ describe("collectBundleReport", () => {
       "/assets/islands-client.js",
       "/assets/vendor.js",
     ]);
+    expect(home?.chunks.find((c) => c.url === "/assets/vendor.js")?.sources).toEqual([
+      { kind: "bootstrap", file: "virtual:pracht/islands-client" },
+      { kind: "island", file: "/src/islands/Counter.tsx" },
+    ]);
+    expect(report.shared.chunks.every((c) => c.sources[0].kind === "client")).toBe(true);
     // The full client runtime entry is never loaded by islands routes.
     expect(home?.chunks.map((chunk) => chunk.url)).not.toContain("/assets/entry.js");
     expect(home?.totalGzipBytes).toBe(home?.routeGzipBytes);
@@ -264,7 +326,7 @@ describe("formatBundleReport", () => {
     expect(lines[0]).toMatch(/^Route \/ chunk\s+Gzip\s+Raw$/);
     expect(output).toContain("/dashboard (spa)");
     expect(output).toContain("/ (ssg)");
-    expect(output).toContain("shared entry (all routes)");
+    expect(output).toContain("shared entry (full hydration)");
     expect(output).toContain("total (incl. shared)");
 
     // Routes sorted by total gzip descending.

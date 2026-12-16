@@ -49,7 +49,14 @@ export function formatBytes(bytes: number): string {
   return `${(kb / 1024).toFixed(2)}mb`;
 }
 
+interface ChunkSource {
+  kind: "route" | "shell" | "island" | "bootstrap" | "client";
+  file: string;
+}
+
 export interface BundleChunk {
+  /** Manifest roots whose static import closure includes this chunk. */
+  sources: ChunkSource[];
   url: string;
   bytes: number;
   gzipBytes: number;
@@ -63,6 +70,8 @@ export interface RouteBundle {
   hydration?: string;
   /** Route-specific chunks (route module + shell, excluding shared entry chunks). */
   chunks: BundleChunk[];
+  /** Shared chunks also imported by this page. Sizes live in report.shared. */
+  sharedImports?: Pick<BundleChunk, "url" | "sources">[];
   routeBytes: number;
   routeGzipBytes: number;
   /**
@@ -147,9 +156,9 @@ export function collectBundleReport({
   clientDir,
 }: CollectBundleReportOptions): BundleReport {
   const suffixIndex = buildSuffixIndex(jsManifest);
-  const chunkCache = new Map<string, BundleChunk>();
+  const chunkCache = new Map<string, Omit<BundleChunk, "sources">>();
 
-  function measureChunk(url: string): BundleChunk {
+  function measureChunk(url: string): Omit<BundleChunk, "sources"> {
     const cached = chunkCache.get(url);
     if (cached) return cached;
 
@@ -162,25 +171,43 @@ export function collectBundleReport({
       gzipBytes = gzipSync(contents).byteLength;
     }
 
-    const chunk: BundleChunk = { url, bytes, gzipBytes };
+    const chunk = { url, bytes, gzipBytes };
     chunkCache.set(url, chunk);
     return chunk;
   }
 
-  const sharedUrls = new Set(clientEntryJs);
-  const sharedChunks = clientEntryJs.map(measureChunk);
+  // Measurements are global, but the same URL can have different origins
+  // on different pages. Keep the two separate when projecting the manifest.
+  function addSource(index: Map<string, ChunkSource[]>, urls: string[], source: ChunkSource) {
+    for (const url of new Set(urls)) {
+      const sources = index.get(url);
+      if (sources) sources.push(source);
+      else index.set(url, [source]);
+    }
+  }
+
+  function chunksFor(index: Map<string, ChunkSource[]>): BundleChunk[] {
+    return Array.from(index, ([url, sources]) => ({ ...measureChunk(url), sources })).sort(
+      (left, right) => right.gzipBytes - left.gzipBytes,
+    );
+  }
+
+  const shared = new Map<string, ChunkSource[]>();
+  addSource(shared, clientEntryJs, { kind: "client", file: "virtual:pracht/client" });
+  const sharedChunks = chunksFor(shared);
   const sharedBytes = sumBytes(sharedChunks);
   const sharedGzipBytes = sumGzipBytes(sharedChunks);
 
-  // Chunks an islands-mode route can load: the islands bootstrap plus every
-  // island chunk. Which islands a page actually renders is only known at
-  // render time, so this is a per-route upper bound.
-  const islandUrls = new Set<string>(islandsEntryJs);
-  for (const file of islandFiles) {
-    for (const url of resolveManifestEntries(jsManifest, suffixIndex, file)) {
-      islandUrls.add(url);
-    }
+  // The actual islands rendered depend on data, so this is an upper bound.
+  const islands = new Map<string, ChunkSource[]>();
+  addSource(islands, islandsEntryJs, { kind: "bootstrap", file: "virtual:pracht/islands-client" });
+  for (const file of new Set(islandFiles)) {
+    addSource(islands, resolveManifestEntries(jsManifest, suffixIndex, file), {
+      kind: "island",
+      file,
+    });
   }
+  const islandChunks = chunksFor(islands);
 
   const reportRoutes: RouteBundle[] = routes.map((route) => {
     const hydration = route.hydration ?? "full";
@@ -200,9 +227,7 @@ export function collectBundleReport({
     }
 
     if (hydration === "islands") {
-      const chunks = [...islandUrls]
-        .map(measureChunk)
-        .sort((left, right) => right.gzipBytes - left.gzipBytes);
+      const chunks = islandChunks;
       const routeBytes = sumBytes(chunks);
       const routeGzipBytes = sumGzipBytes(chunks);
 
@@ -220,20 +245,25 @@ export function collectBundleReport({
       };
     }
 
-    const urls = new Set<string>();
+    const origins = new Map<string, ChunkSource[]>();
     if (route.shellFile) {
-      for (const url of resolveManifestEntries(jsManifest, suffixIndex, route.shellFile)) {
-        urls.add(url);
-      }
+      addSource(origins, resolveManifestEntries(jsManifest, suffixIndex, route.shellFile), {
+        kind: "shell",
+        file: route.shellFile,
+      });
     }
-    for (const url of resolveManifestEntries(jsManifest, suffixIndex, route.file)) {
-      urls.add(url);
+    addSource(origins, resolveManifestEntries(jsManifest, suffixIndex, route.file), {
+      kind: "route",
+      file: route.file,
+    });
+    const sharedImports: NonNullable<RouteBundle["sharedImports"]> = [];
+    for (const [url, sources] of origins) {
+      const client = shared.get(url);
+      if (!client) continue;
+      sharedImports.push({ url, sources: [...client, ...sources] });
+      origins.delete(url);
     }
-
-    const chunks = [...urls]
-      .filter((url) => !sharedUrls.has(url))
-      .map(measureChunk)
-      .sort((left, right) => right.gzipBytes - left.gzipBytes);
+    const chunks = chunksFor(origins);
     const routeBytes = sumBytes(chunks);
     const routeGzipBytes = sumGzipBytes(chunks);
 
@@ -242,6 +272,7 @@ export function collectBundleReport({
       path: route.path,
       render: route.render ?? "ssr",
       chunks,
+      ...(sharedImports.length ? { sharedImports } : {}),
       routeBytes,
       routeGzipBytes,
       totalBytes: routeBytes + sharedBytes,
@@ -256,7 +287,7 @@ export function collectBundleReport({
 
   return {
     shared: {
-      chunks: [...sharedChunks].sort((left, right) => right.gzipBytes - left.gzipBytes),
+      chunks: sharedChunks,
       bytes: sharedBytes,
       gzipBytes: sharedGzipBytes,
     },
@@ -339,8 +370,23 @@ function paint(text: string, code: string, color: boolean): string {
 
 export function formatBundleReport(report: BundleReport, options: FormatOptions = {}): string {
   const color = options.color ?? false;
-  const rows: { label: string; raw: string; gzip: string; kind: "chunk" | "total" | "header" }[] =
-    [];
+  const rows: {
+    label: string;
+    raw: string;
+    gzip: string;
+    sources?: ChunkSource[];
+    kind: "chunk" | "total" | "header";
+  }[] = [];
+
+  function addChunk(chunk: BundleChunk) {
+    rows.push({
+      label: `  ${chunk.url}`,
+      raw: formatBytes(chunk.bytes),
+      gzip: formatBytes(chunk.gzipBytes),
+      kind: "chunk",
+      sources: chunk.sources,
+    });
+  }
 
   for (const route of report.routes) {
     const modeSuffix = route.hydration && route.hydration !== "full" ? `, ${route.hydration}` : "";
@@ -350,13 +396,9 @@ export function formatBundleReport(report: BundleReport, options: FormatOptions 
       gzip: "",
       kind: "header",
     });
-    for (const chunk of route.chunks) {
-      rows.push({
-        label: `  ${chunk.url}`,
-        raw: formatBytes(chunk.bytes),
-        gzip: formatBytes(chunk.gzipBytes),
-        kind: "chunk",
-      });
+    for (const chunk of route.chunks) addChunk(chunk);
+    for (const { url, sources } of route.sharedImports ?? []) {
+      rows.push({ label: `  ${url} (shared)`, raw: "", gzip: "", kind: "chunk", sources });
     }
     const totalLabel =
       route.hydration === "islands"
@@ -372,15 +414,8 @@ export function formatBundleReport(report: BundleReport, options: FormatOptions 
     });
   }
 
-  rows.push({ label: "shared entry (all routes)", raw: "", gzip: "", kind: "header" });
-  for (const chunk of report.shared.chunks) {
-    rows.push({
-      label: `  ${chunk.url}`,
-      raw: formatBytes(chunk.bytes),
-      gzip: formatBytes(chunk.gzipBytes),
-      kind: "chunk",
-    });
-  }
+  rows.push({ label: "shared entry (full hydration)", raw: "", gzip: "", kind: "header" });
+  for (const chunk of report.shared.chunks) addChunk(chunk);
   rows.push({
     label: "  total",
     raw: formatBytes(report.shared.bytes),
@@ -408,7 +443,13 @@ export function formatBundleReport(report: BundleReport, options: FormatOptions 
     } else if (row.kind === "total") {
       lines.push(paint(line, "36", color));
     } else {
-      lines.push(paint(line, "2", color));
+      lines.push(paint(line.trimEnd(), "2", color));
+      const sources = row.sources ?? [];
+      for (const source of sources.slice(0, 3)) {
+        lines.push(paint(`    ↳ ${source.kind} ${source.file}`, "2", color));
+      }
+      if (sources.length > 3)
+        lines.push(paint(`    ↳ +${sources.length - 3} more (see --json)`, "2", color));
     }
   }
 

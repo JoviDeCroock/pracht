@@ -59,11 +59,25 @@ pracht build --analyze
 Route / chunk                        Gzip     Raw
 /dashboard (ssr)
   /assets/dashboard-BCIbC3P5.js      744b   1.3kb
+    ↳ route ./routes/dashboard.tsx
   /assets/app-CyBulJul.js            257b    447b
+    ↳ shell ./shells/app.tsx
   total (incl. shared)             13.1kb  32.0kb
 ```
 
-Add `--json` for machine-readable output, and set per-route [budgets](/docs/reference/config) to fail a build when a route ships too much.
+Read the lines below a large chunk to see where to start looking. A
+`shell` entry means the layout or one of its imports pulls in that file.
+If both the page and its layout import a chart library, both can appear
+under the same chunk. Its bytes count once.
+
+Use `pracht build --json` for every chunk’s complete `sources` list.
+Each source has a `kind` and a `file`. For chunks marked `(shared)`, check
+the page’s `sharedImports` to see which route or shell also imports them.
+The shared entry lists their size once.
+
+Islands totals include all possible
+islands, so treat them as upper bounds. Set per-route
+[budgets](/docs/reference/config) to catch regressions.
 
 Route totals count the chunks a route loads *to hydrate*. On a full-hydration route, the browser also fetches the prefetch runtime afterwards, about 1.2 KB gzip, which no route total includes.
 
