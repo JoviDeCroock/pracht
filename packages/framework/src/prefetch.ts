@@ -9,12 +9,7 @@ import {
   supportsSpeculationRules,
 } from "./runtime-speculation.ts";
 import type { ModuleWarmFn } from "./prefetch-api.ts";
-import type {
-  LinkPrefetchStrategy,
-  ResolvedPrachtApp,
-  PrefetchStrategy,
-  RouteMatch,
-} from "./types.ts";
+import type { LinkPrefetchStrategy, ResolvedPrachtApp, RouteMatch } from "./types.ts";
 
 export type { ModuleWarmFn };
 
@@ -35,18 +30,13 @@ const LINK_PREFETCH_STRATEGIES: ReadonlySet<string> = new Set([
   "render",
 ]);
 
-interface MatchCacheEntry {
-  match: RouteMatch | null;
-  strategy: PrefetchStrategy;
-}
-
 export { clearPrefetchCache, getCachedRouteState, prefetchRouteState };
 
 export function setupPrefetching(app: ResolvedPrachtApp, warmModules?: ModuleWarmFn): void {
   let hoverTimer: ReturnType<typeof setTimeout> | null = null;
   const renderPrefetchedAnchors = new WeakSet<HTMLAnchorElement>();
   const observedAnchors = new WeakSet<HTMLAnchorElement>();
-  const matchCache = new Map<string, MatchCacheEntry>();
+  const matchCache = new Map<string, RouteMatch | null>();
   const passiveQueue: HTMLAnchorElement[] = [];
   let passiveInFlight = 0;
   const browserSupportsSpeculationRules = supportsSpeculationRules();
@@ -77,9 +67,9 @@ export function setupPrefetching(app: ResolvedPrachtApp, warmModules?: ModuleWar
     return url.pathname + url.search;
   }
 
-  function getMatchEntry(href: string): MatchCacheEntry {
+  function getMatch(href: string): RouteMatch | null {
     const cached = matchCache.get(href);
-    if (cached) {
+    if (cached !== undefined) {
       matchCache.delete(href);
       matchCache.set(href, cached);
       return cached;
@@ -87,16 +77,9 @@ export function setupPrefetching(app: ResolvedPrachtApp, warmModules?: ModuleWar
 
     const routePathname = getRoutePathname(href);
     const match = routePathname ? (matchResolvedRoute(app, routePathname) ?? null) : null;
-    // Islands / no-hydration routes use full document navigation, so
-    // prefetching route-state JSON or client modules for them is wasted work.
-    const isFullDocumentRoute =
-      match?.route.hydration === "islands" || match?.route.hydration === "none";
-    const strategy: PrefetchStrategy =
-      match && !isFullDocumentRoute ? (match.route.prefetch ?? "intent") : "none";
-    const entry = { match, strategy };
-    matchCache.set(href, entry);
+    matchCache.set(href, match);
     trimMapToSize(matchCache, MAX_MATCH_CACHE_ENTRIES);
-    return entry;
+    return match;
   }
 
   /**
@@ -104,9 +87,9 @@ export function setupPrefetching(app: ResolvedPrachtApp, warmModules?: ModuleWar
    * over the route-level strategy; unmatched hrefs are never prefetched.
    */
   function getAnchorStrategy(anchor: HTMLAnchorElement, href: string): LinkPrefetchStrategy {
-    const entry = getMatchEntry(href);
-    if (!entry.match) return "none";
-    if (entry.match.route.hydration === "islands" || entry.match.route.hydration === "none") {
+    const match = getMatch(href);
+    if (!match) return "none";
+    if (match.route.hydration === "islands" || match.route.hydration === "none") {
       return "none";
     }
     // Routes that opted into `prerender` speculation rules are handled by the
@@ -115,7 +98,7 @@ export function setupPrefetching(app: ResolvedPrachtApp, warmModules?: ModuleWar
     // exclude are never prerendered, so they keep the JS strategy.
     if (
       browserSupportsSpeculationRules &&
-      normalizeSpeculation(entry.match.route.speculation)?.mode === "prerender" &&
+      normalizeSpeculation(match.route.speculation)?.mode === "prerender" &&
       !isSpeculationSuppressed(anchor)
     ) {
       return "none";
@@ -124,11 +107,11 @@ export function setupPrefetching(app: ResolvedPrachtApp, warmModules?: ModuleWar
     if (override && LINK_PREFETCH_STRATEGIES.has(override)) {
       return override as LinkPrefetchStrategy;
     }
-    return entry.strategy;
+    return match.route.prefetch ?? "intent";
   }
 
   function prefetchHref(href: string): Promise<unknown> | undefined {
-    const match = getMatchEntry(href).match;
+    const match = getMatch(href);
     if (!match) return;
     if (warmModules) warmModules(match);
     return prefetchRouteState(href, match.route);
@@ -273,11 +256,17 @@ export function setupPrefetching(app: ResolvedPrachtApp, warmModules?: ModuleWar
     if (observedAnchors.delete(anchor)) observer?.unobserve(anchor);
   }
 
+  // Intent uses delegated events. Only a viewport default can make an
+  // unmarked link need work before a visitor hovers or focuses it.
+  const selector = app.routes.some((route) => route.prefetch === "viewport")
+    ? "a[href]"
+    : `a[${PREFETCH_ATTRIBUTE}]`;
+
   function processAnchors(root: ParentNode): void {
-    if (root instanceof HTMLAnchorElement) {
+    if (root instanceof HTMLAnchorElement && root.matches(selector)) {
       processAnchor(root);
     }
-    for (const anchor of root.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+    for (const anchor of root.querySelectorAll<HTMLAnchorElement>(selector)) {
       processAnchor(anchor);
     }
   }
