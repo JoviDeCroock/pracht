@@ -117,8 +117,10 @@ export async function collectGraphChecks(
 
   // A source-level candidate can resolve to a serverful adapter (for example
   // an environment-conditional config that merely imports staticAdapter).
+  // Pages can also supply constraints through _app.config.ts without a manifest.
   if (
     !wantsConstraints &&
+    live.constraints.length === 0 &&
     !wantsCapabilityLoad &&
     !wantsAgentValidation &&
     !wantsApiLoad &&
