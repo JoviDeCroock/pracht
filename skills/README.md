@@ -9,7 +9,9 @@ and loaded for contributors in this repo via the `.claude/skills` symlink.
 `pracht-deploy`, `upgrade-pracht`) into a new app, or the whole catalog with
 `--agent-tools=full`. End users install the rest one at a
 time with `pracht skills list` and `pracht skills add <name...>`, which read
-that published index and verify each SHA-256 before writing.
+that published index and verify each SHA-256 before writing. `@pracht/cli` also
+bundles every skill, and `pracht dev-mcp --skills` serves them over the MCP skills
+extension (`skill://<name>/SKILL.md`), so an MCP client that supports skills needs no install.
 
 Skills live one directory per skill, each with a `SKILL.md` defining
 frontmatter (`name`, `version`, `description`, `allowed-tools`) and an

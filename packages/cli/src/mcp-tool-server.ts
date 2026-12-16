@@ -1,16 +1,21 @@
+import type { BundledSkill } from "./bundled-skills.js";
 import { parseInput, toJsonSchema, type InferInput, type InputShape } from "./mcp-input-schema.js";
 
 /**
- * A tools-only Model Context Protocol server for `pracht dev-mcp`.
+ * A small Model Context Protocol server for `pracht dev-mcp`.
  *
- * The authoring server registers tools and nothing else, which is a small,
- * stable slice of the protocol: `initialize`, `ping`, `tools/list` and
- * `tools/call` over newline-delimited JSON-RPC on stdio. Implementing that
- * slice here keeps the protocol SDK — and the HTTP server stack it brings —
- * out of every app's `@pracht/cli` install.
+ * The authoring server registers tools and, optionally, skills, which is a
+ * small, stable slice of the protocol: `initialize`, `ping`, `tools/list`,
+ * `tools/call`, read-only resources, and the skills extension (SEP-2640) over
+ * newline-delimited JSON-RPC on stdio. Implementing that slice here keeps the
+ * protocol SDK — and the HTTP server stack it brings — out of every app's
+ * `@pracht/cli` install.
  */
 
-/** Protocol revisions whose tools-only stdio surface this server speaks. */
+/** The MCP skills extension: skills served as `skill://` resources. */
+export const SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
+
+/** Protocol revisions whose stdio surface this server speaks. */
 export const MCP_TOOL_SERVER_PROTOCOL_VERSIONS = [
   "2025-11-25",
   "2025-06-18",
@@ -62,10 +67,13 @@ const INVALID_REQUEST = -32600;
 const METHOD_NOT_FOUND = -32601;
 const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32603;
+const RESOURCE_NOT_FOUND = -32002;
 
 export class McpToolServer {
   readonly #info: { name: string; version: string };
   readonly #tools = new Map<string, RegisteredTool>();
+  /** Bundled skills keyed by their `SKILL.md` URI. */
+  readonly #skills = new Map<string, BundledSkill>();
   #transport: McpMessageTransport | undefined;
   readonly #pending = new Set<JsonRpcId>();
   readonly #cancelled = new Set<JsonRpcId>();
@@ -86,6 +94,19 @@ export class McpToolServer {
       // parseInput() hands the handler exactly InferInput<Shape>.
       handler: handler as RegisteredTool["handler"],
     });
+  }
+
+  /**
+   * Serves skills over the MCP skills extension. Each skill is a single
+   * `SKILL.md`, addressed as `skill://<name>/SKILL.md`. Registering none
+   * leaves the server tools-only.
+   */
+  registerSkills(skills: readonly BundledSkill[]): void {
+    for (const skill of skills) {
+      const uri = skillUri(skill.name);
+      if (this.#skills.has(uri)) throw new Error(`Skill ${skill.name} is already registered`);
+      this.#skills.set(uri, skill);
+    }
   }
 
   async connect(transport: McpMessageTransport): Promise<void> {
@@ -114,7 +135,7 @@ export class McpToolServer {
       return;
     }
     // Responses and other notifications (`notifications/initialized`) need no
-    // answer from a tools-only server.
+    // answer from this server.
     if (message.id === undefined || message.id === null || typeof message.method !== "string") {
       return;
     }
@@ -126,7 +147,12 @@ export class McpToolServer {
     } catch (error) {
       const code = error instanceof JsonRpcError ? error.code : INTERNAL_ERROR;
       const text = error instanceof Error ? error.message : String(error);
-      reply = { jsonrpc: "2.0", id, error: { code, message: text } };
+      const data = error instanceof JsonRpcError ? error.data : undefined;
+      reply = {
+        jsonrpc: "2.0",
+        id,
+        error: data === undefined ? { code, message: text } : { code, message: text, data },
+      };
     }
     this.#pending.delete(id);
     if (this.#cancelled.delete(id)) return;
@@ -144,7 +170,14 @@ export class McpToolServer {
           : MCP_TOOL_SERVER_PROTOCOL_VERSIONS[0];
         return {
           protocolVersion,
-          capabilities: { tools: { listChanged: false } },
+          capabilities:
+            this.#skills.size === 0
+              ? { tools: { listChanged: false } }
+              : {
+                  tools: { listChanged: false },
+                  resources: { listChanged: false },
+                  extensions: { [SKILLS_EXTENSION]: {} },
+                },
           serverInfo: this.#info,
         };
       }
@@ -161,7 +194,49 @@ export class McpToolServer {
       case "tools/call":
         return this.#callTool(params);
       default:
+        if (this.#skills.size > 0) {
+          const result = this.#dispatchSkills(method, params);
+          if (result !== undefined) return result;
+        }
         throw new JsonRpcError(METHOD_NOT_FOUND, `Method not found: ${method}`);
+    }
+  }
+
+  /** Resources and skills-extension methods; `undefined` for anything else. */
+  #dispatchSkills(method: string, params: unknown): unknown {
+    switch (method) {
+      case "skills/list":
+        return { skills: [...this.#skills.values()].map(skillEntry) };
+      case "skills/get": {
+        const uri = readUri(method, params);
+        const skill = this.#skills.get(uri);
+        if (!skill) {
+          throw new JsonRpcError(INVALID_PARAMS, `Unknown skill: ${uri}`, { uri });
+        }
+        return { skill: skillEntry(skill) };
+      }
+      case "resources/list":
+        return {
+          resources: [...this.#skills.values()].map((skill) => ({
+            uri: skillUri(skill.name),
+            name: skill.name,
+            description: skill.frontmatter.description.trim(),
+            mimeType: "text/markdown",
+            size: skill.size,
+          })),
+        };
+      case "resources/templates/list":
+        return { resourceTemplates: [] };
+      case "resources/read": {
+        const uri = readUri(method, params);
+        const skill = this.#skills.get(uri);
+        if (!skill) {
+          throw new JsonRpcError(RESOURCE_NOT_FOUND, `Resource not found: ${uri}`, { uri });
+        }
+        return { contents: [{ uri, mimeType: "text/markdown", text: skill.text }] };
+      }
+      default:
+        return undefined;
     }
   }
 
@@ -194,9 +269,30 @@ class JsonRpcError extends Error {
   constructor(
     readonly code: number,
     message: string,
+    readonly data?: unknown,
   ) {
     super(message);
   }
+}
+
+function skillUri(name: string): string {
+  return `skill://${name}/SKILL.md`;
+}
+
+/** A `skills/list` entry; `skills/get` returns the same shape. */
+function skillEntry(skill: BundledSkill) {
+  const uri = skillUri(skill.name);
+  return {
+    uri,
+    frontmatter: skill.frontmatter,
+    resources: [{ uri, digest: skill.digest, size: skill.size }],
+  };
+}
+
+function readUri(method: string, params: unknown): string {
+  const uri = (params as { uri?: unknown } | undefined)?.uri;
+  if (typeof uri !== "string") throw new JsonRpcError(INVALID_PARAMS, `${method} requires a uri`);
+  return uri;
 }
 
 function toolError(text: string): CallToolResult {

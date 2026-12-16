@@ -58,10 +58,11 @@ const PACKAGE_OVERRIDES = {
   // `scripts/sync-docs.js` copies the public docs site pages into the package
   // so `pracht docs` serves the version that is installed. The pages and the
   // sidebar (`src/nav.ts`, which supplies each page's section) are inputs;
-  // `docs/` is output.
+  // `docs/` is output. `scripts/sync-skills.js` does the same for
+  // `<repo>/skills/*/SKILL.md`, which `pracht dev-mcp` serves.
   "@pracht/cli": {
-    externalInputs: ["examples/docs/src/routes/docs", "examples/docs/src/nav.ts"],
-    outputs: ["dist", "docs"],
+    externalInputs: ["examples/docs/src/routes/docs", "examples/docs/src/nav.ts", "skills"],
+    outputs: ["dist", "docs", "skills"],
   },
   // `scripts/sync-skills.js` copies `<repo>/skills/*/SKILL.md` into the
   // package, so the repo-level skills are inputs and `skills/` is the output.

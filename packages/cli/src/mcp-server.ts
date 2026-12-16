@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 
 import { AUTHORING_GUIDE } from "./authoring-guide.js";
+import { loadBundledSkills } from "./bundled-skills.js";
 import { McpToolServer, type CallToolResult } from "./mcp-tool-server.js";
 import {
   arrayOf,
@@ -50,13 +51,26 @@ const cwdInput = {
 export interface PrachtMcpServerOptions {
   /** Directory of the bundled docs pages; defaults to the package's `docs/`. */
   docsDir?: string;
+  /**
+   * Serve the bundled skills over the MCP skills extension. Off by default,
+   * because a client that supports skills keeps every served skill's
+   * description in context for the whole session.
+   */
+  skills?: boolean;
+  /** Directory of the bundled skills; defaults to the package's `skills/`. */
+  skillsDir?: string;
 }
 
-export function createPrachtMcpServer({ docsDir }: PrachtMcpServerOptions = {}): McpToolServer {
+export function createPrachtMcpServer({
+  docsDir,
+  skills = false,
+  skillsDir,
+}: PrachtMcpServerOptions = {}): McpToolServer {
   const server = new McpToolServer({
     name: "pracht",
     version: VERSION,
   });
+  if (skills) server.registerSkills(loadBundledSkills(skillsDir));
 
   server.registerTool(
     "inspect_routes",
