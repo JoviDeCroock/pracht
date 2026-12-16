@@ -6,11 +6,12 @@
  *
  * For each request kind it serves `requests` requests through the built
  * server's own Node handler over a real loopback socket, after a warm-up, and
- * reports requests per second plus the heap still retained after a full GC,
- * per request. Both numbers depend on the machine, so they are reported and
+ * reports throughput, latency through the full body read, and retained heap
+ * per request. These numbers depend on the machine, so they are reported and
  * never gated; the retained-heap figure exists to make per-request state that
  * outlives its response (timers, caches keyed by request) visible as a trend.
  */
+import { latency } from "./latency.mjs";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 
@@ -73,15 +74,18 @@ function invalid(expected, response, body) {
   return null;
 }
 
-async function serve(expected, count) {
+async function serve(expected, count, durations) {
   let next = 0;
   let failures = 0;
   let firstFailure = null;
   async function worker() {
     while (next < count) {
-      next += 1;
+      const index = next++;
+      const started = performance.now();
       const response = await fetch(origin + expected.path, { headers: expected.headers });
-      const problem = invalid(expected, response, await response.text());
+      const body = await response.text();
+      if (durations) durations[index] = performance.now() - started;
+      const problem = invalid(expected, response, body);
       if (problem) {
         failures += 1;
         firstFailure ??= problem;
@@ -105,16 +109,19 @@ for (const expected of KINDS) {
   if (warmup.failures > 0) {
     throw new Error(`${kind} ${path}: wrong response (${warmup.firstFailure})`);
   }
+  const durations = new Float64Array(requests);
   const heapBefore = settledHeap();
   const started = performance.now();
-  const { failures } = await serve(expected, requests);
+  const { failures, firstFailure } = await serve(expected, requests, durations);
   const seconds = (performance.now() - started) / 1000;
+  if (failures) throw new Error(`${kind} ${path}: ${failures} failed responses (${firstFailure})`);
   const heapAfter = settledHeap();
   results.push({
     kind,
     path,
     requests,
     failures,
+    latency: latency(durations),
     requestsPerSecond: Math.round(requests / seconds),
     retainedBytesPerRequest: Math.max(0, Math.round((heapAfter - heapBefore) / requests)),
   });

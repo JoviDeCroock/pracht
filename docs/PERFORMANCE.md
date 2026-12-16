@@ -510,11 +510,14 @@ in `baseline.json` under `routeScale`, gated like the ladder. The difference
 between the two rows is what 450 routes add to every full-hydration page: the
 client entry carries the manifest, the route-module map, and the route hint
 tables. With timings on, `bench/ssr-probe.mjs` then serves each built app
-through its own Node handler and reports requests per second and the heap
-still retained after a full GC, per request, for an SSR document, a route-state
-request, and a 404. Those two figures are machine-dependent and never gated;
-the retained-heap one exists so per-request state that outlives the response,
-such as a pending timer, shows up as a trend.
+through its own Node handler. For SSR, route state and a 404 it reports
+throughput, p50 and p95 latency through body consumption, and heap retained
+per request after GC. The heap trend exposes work that outlives a response.
+
+`pnpm bench:browser` builds separate versions of those apps with 1,000 links
+in the shared shell. It measures cold router readiness and click-to-DOM time
+with and without a loader in Chromium. Browser and server timings are
+machine-dependent and never gated.
 
 See [bench/README.md](../bench/README.md) for the fixture layout and what to do
 when the baseline moves.

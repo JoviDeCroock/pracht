@@ -73,11 +73,12 @@ The rows are bytes, so they live in `baseline.json` under `routeScale` and
 
 With timings on (no `--bytes-only`), `ssr-probe.mjs` serves each built app
 through its own Node handler over loopback — `--requests` requests per row,
-8 in flight, after a warm-up — and reports requests per second and the heap
-retained after a full GC, per request, for an SSR document, a route-state
-request and a 404. The heap figure includes the probe's own client and is a
-trend line, not an absolute: a jump between two commits means some per-request
-state now outlives its response. Neither number is gated.
+8 in flight, after a warm-up — and reports throughput, latency through the
+last body byte, and heap retained after a full GC per request for an SSR
+document, a route-state request and a 404. Any wrong response fails the probe.
+The heap figure includes the probe's own client. A jump between two commits
+can indicate per-request state outliving its response. CI reports no timing
+or memory failures.
 
 `budget-probe.mjs` targets the request budget alone. After `pnpm build`, run
 `node --expose-gc bench/budget-probe.mjs [requests]` (100,000 by default). It
@@ -87,6 +88,25 @@ the heap retained per request for an API route streaming its own body, a
 capability POST, and a capability POST rejected before `run()`. The default
 30 s budget outlasts each row, so a budget a finished request left running
 shows up here; every row should stay under 200 B.
+
+## Browser readiness and navigation
+
+After `pnpm build`, run `pnpm bench:browser` with Chromium installed. Pass a
+sample count with `pnpm bench:browser 20` (default 10). The probe builds separate
+50- and 500-route apps with 1,000 distinct links in the shell. Each visit uses
+a fresh browser context against the production Node handler over loopback.
+One warm-up visit per app is discarded.
+
+- `readyMs` runs from document navigation start to Pracht setting
+  `data-pracht-hydrated`. It includes the document, hydration and prefetch setup.
+- `navigationMs` and `loaderNavigationMs` run from a programmatic click to
+  the new heading appearing in the DOM, first without a loader, then with one.
+  There is no hover or focus before either click. Paint time is excluded.
+  A document reload, wrong heading or unexpected route-state traffic fails the run.
+
+The JSON includes raw samples and nearest-rank p50 and p95 in milliseconds.
+With fewer than 20 samples the p95 is the slowest visit. Compare repeated runs
+on the same machine. Neither browser nor server latency is a CI gate.
 
 ## What `+ lazy` counts
 

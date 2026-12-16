@@ -25,6 +25,7 @@
     "release": "node ./scripts/build.mjs --force && changeset publish",
     "e2e": "playwright test",
     "bench": "node ./bench/run.mjs",
+    "bench:browser": "node ./bench/browser-probe.mjs",
     "bench:check": "node ./bench/run.mjs --bytes-only --check",
     "bench:update": "node ./bench/run.mjs --bytes-only --update",
     "api:update": "node ./packages/framework/scripts/api-report.ts --update",
