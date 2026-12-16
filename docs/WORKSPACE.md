@@ -368,13 +368,19 @@ rewrites `bench/baseline.json` and every page that quotes it (listed in
 
 `packages/framework/api-report.api.md` is the `@pracht/core` API report: every
 name each `package.json` `exports` subpath exposes, with its kind (`function`,
-`const`, `interface`, …), sorted, one per line. It lists every subpath,
+`const`, `interface`, …), sorted by name. Public functions and callable values also list
+their declared call signatures in overload order. TypeScript supplies the
+visible overloads, excluding implementation signatures. Printing the declared
+types keeps app-dependent aliases like `RouteDataFor<TRoute>` intact even
+when the report has no app registration. Inferred returns, changes inside a
+referenced type and constructor signatures still need consumer type tests.
+The report lists every subpath,
 including the ones only generated code imports (`islands-client`,
 `devtools`, …), because those ship and must stay compatible across
 vite-plugin/core version pairs; exports tagged `@internal` are listed with that
 tag instead of being hidden. `packages/framework/test/api-report.test.ts`
 regenerates it from the sources tsdown compiles (no build needed, about two
-seconds) and fails naming each added or removed export, so it runs in
+seconds) and names each changed export or signature. It runs in
 `pnpm test`, `verify`, and CI. When the surface change is intended, run
 `pnpm api:update`, commit the report, and give the change a changeset with a
 deliberate bump; a removal or rename breaks apps and needs a migration note.
