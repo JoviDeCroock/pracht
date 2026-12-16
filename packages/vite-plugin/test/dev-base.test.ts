@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { h } from "preact";
 import { createServer as createViteServer } from "vite";
@@ -47,10 +48,11 @@ function createRequest(url: string): IncomingMessage {
 function createResponse() {
   const headers = new Map<string, unknown>();
   const state = { body: "", statusCode: 0 };
-  const res = {
+  const res = Object.assign(new EventEmitter(), {
     end(body?: unknown) {
       state.body = String(body ?? "");
       state.statusCode = res.statusCode;
+      res.emit("finish");
     },
     getHeaderNames() {
       return [...headers.keys()];
@@ -62,7 +64,7 @@ function createResponse() {
       headers.set(name.toLowerCase(), value);
     },
     statusCode: 200,
-  };
+  });
   return { res: res as unknown as ServerResponse, state };
 }
 

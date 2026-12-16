@@ -72,9 +72,51 @@ export interface DevtoolsAgentTraffic {
   events: AgentTrafficEvent[];
 }
 
+export interface DevtoolsPageRequest {
+  at: number;
+  pattern: string;
+  kind: "state" | "document";
+  status: number;
+  mw?: number;
+  loader?: number;
+  render?: number;
+}
+
+function requestHistory(requests: readonly DevtoolsPageRequest[], live: boolean): string {
+  const phase = (duration?: number) =>
+    duration === undefined ? "—" : escapeHtml(formatDuration(duration));
+  const rows = requests
+    .map(
+      (request) => `<tr>
+    <td class="file">${formatEventTime(request.at)}</td>
+    <td>${escapeHtml(request.pattern)}</td><td>${escapeHtml(request.kind)}</td>
+    <td>${request.status}</td><td>${phase(request.mw)}</td>
+    <td>${phase(request.loader)}</td><td>${phase(request.render)}</td>
+  </tr>`,
+    )
+    .join("");
+  return `<section id="requests">
+    <h2>Recent page requests</h2>
+    <p class="hint">Newest first · ${
+      live
+        ? '<a href="?live=0#requests">Pause automatic refresh</a>'
+        : '<a href="?live=1#requests">Refresh every 5 seconds</a>'
+    }</p>
+    <table>
+      <thead><tr><th>Time (UTC)</th><th>Route</th><th>Request</th><th>Status</th><th>Middleware</th><th>Loader</th><th>Render</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="7">Visit a page to see its timings here.</td></tr>'}</tbody>
+    </table>
+  </section>`;
+}
+
 export function buildDevtoolsHtml(
   graph: AppGraph,
-  options: { base?: string; agentTraffic?: DevtoolsAgentTraffic } = {},
+  options: {
+    base?: string;
+    agentTraffic?: DevtoolsAgentTraffic;
+    pageRequests?: readonly DevtoolsPageRequest[];
+    live?: boolean;
+  } = {},
 ): string {
   const base = options.base ?? "/";
   const mcpRuntimeStatus =
@@ -257,6 +299,7 @@ ${apiRows}
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
+  ${options.live ? '<meta http-equiv="refresh" content="5">' : ""}
   <title>pracht devtools</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -376,6 +419,7 @@ ${apiRows}
       <span class="badge">pracht</span>
       <span class="title">devtools — resolved app graph (dev only)</span>
     </div>
+    ${options.pageRequests ? requestHistory(options.pageRequests, !!options.live) : ""}
     <h2>Page routes</h2>
     <table>
       <thead><tr><th>Route</th><th>Render</th><th>Shell</th><th>Middleware</th><th>WebMCP tools</th><th>Source</th></tr></thead>
@@ -389,8 +433,8 @@ ${notFoundRow}
     ${agentsSection}
     <div class="hint">
       Raw JSON at <a href="${escapeHtml(withDevBase(DEVTOOLS_JSON_PATH, base))}">${DEVTOOLS_JSON_PATH}</a> ·
-      same graph as <code>pracht inspect --json</code>, plus a dev-only
-      <code>agentTraffic</code> log ·
+      same graph as <code>pracht inspect --json</code>, plus dev-only
+      <code>pageRequests</code> and <code>agentTraffic</code> logs ·
       configured agent surface: <code>pracht inspect agents</code> ·
       per-request middleware/loader/render timings are on the <code>Server-Timing</code>
       response header in the browser Network panel.

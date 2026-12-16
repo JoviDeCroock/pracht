@@ -26,6 +26,7 @@ import {
   resolveRegistryModule,
 } from "@pracht/core";
 import type { MarkdownFilePlan } from "@pracht/core";
+import type { DevtoolsPageRequest } from "@pracht/core/devtools";
 import { staticContentType } from "@pracht/core/server";
 import type { AgentTrafficBuffer } from "./agent-traffic.ts";
 import type { PrachtAdapterDevOptions } from "./plugin-adapter.ts";
@@ -260,6 +261,7 @@ export function createDevSSRMiddleware(
   const devBase = server.config.base || "/";
   const withDevBase = (path: string): string =>
     devBase === "/" || !path.startsWith("/") ? path : `${devBase}${path.slice(1)}`;
+  const pageRequests: DevtoolsPageRequest[] = [];
   let warnedDevtoolsCollision = false;
   let warnedLlmsTxtCollision = false;
   const markdownPlans = createDevMarkdownPlanCache(server);
@@ -346,6 +348,8 @@ export function createDevSSRMiddleware(
         }
 
         await serveDevtools(server, res, {
+          pageRequests,
+          live: requestUrl.searchParams.get("live") === "1",
           agentTraffic,
           apiRoutes: serverMod.apiRoutes ?? [],
           app: serverMod.resolvedApp,
@@ -519,6 +523,26 @@ export function createDevSSRMiddleware(
           onCapabilityAudit: agentTraffic.record,
         }),
       );
+
+      if (timings.page) {
+        const { page, mw, loader, render } = timings;
+        // Publish immediately so a long-lived stream is visible while open.
+        const pageRequest: DevtoolsPageRequest = {
+          at: Date.now(),
+          pattern: page.pattern,
+          kind: page.kind,
+          status: response.status,
+          mw,
+          loader,
+          render,
+        };
+        pageRequests.unshift(pageRequest);
+        if (pageRequests.length > 50) pageRequests.pop();
+        // Vite can still replace the response if an HTML transform fails.
+        res.once("finish", () => {
+          pageRequest.status = res.statusCode;
+        });
+      }
 
       // A 404 from the runtime normally falls through to Vite (which has
       // already had its shot at static files, since this middleware is
@@ -1651,6 +1675,8 @@ async function serveDevtools(
   res: ServerResponse,
   options: {
     agentTraffic: AgentTrafficBuffer;
+    pageRequests: DevtoolsPageRequest[];
+    live: boolean;
     apiRoutes: ResolvedApiRoute[];
     app: ResolvedPrachtApp;
     base: string;
@@ -1703,15 +1729,22 @@ async function serveDevtools(
   // the static shape of the app and is shared byte-for-byte with `pracht
   // inspect --json`, while traffic is live dev-server state. Merged only here.
   const agentTraffic = options.agentTraffic.snapshot();
+  const { pageRequests, live } = options;
+  res.setHeader("cache-control", "no-store");
 
   if (options.wantsJson) {
     res.statusCode = 200;
     res.setHeader("content-type", "application/json; charset=utf-8");
-    res.end(JSON.stringify({ ...graph, agentTraffic }, null, 2));
+    res.end(JSON.stringify({ ...graph, agentTraffic, pageRequests }, null, 2));
     return;
   }
 
-  let html = devtools.buildDevtoolsHtml(graph, { agentTraffic, base: options.base });
+  let html = devtools.buildDevtoolsHtml(graph, {
+    agentTraffic,
+    pageRequests,
+    live,
+    base: options.base,
+  });
   html = await server.transformIndexHtml(options.url, html);
   res.statusCode = 200;
   res.setHeader("content-type", "text/html; charset=utf-8");

@@ -815,6 +815,7 @@ AppGraphStaticModuleAccess: interface
 DEVTOOLS_JSON_PATH: const
 DEVTOOLS_PATH: const
 DevtoolsAgentTraffic: interface
+DevtoolsPageRequest: interface
 SerializeApiRoutesOptions: interface
 SerializeCapabilitiesOptions: interface
 buildAppGraph: function

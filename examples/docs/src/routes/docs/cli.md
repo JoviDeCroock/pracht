@@ -79,6 +79,17 @@ When several dev servers share one checkout, give each its own `--cache-dir` (de
 
 The startup banner prints the resolved app graph: routes with render mode, shell, and middleware; API endpoints with methods; and [capabilities](/docs/capabilities) with effect class, exposure, and dispatch path. Tables show their first 25 rows; `pracht inspect routes` lists the rest. The banner prints again after every `routes.ts` edit and server restart. When the graph cannot be resolved, for example because a route names an unknown shell, the banner shows the error and the number of routes in the manifest instead.
 
+### Watch page requests
+
+Open `/_pracht` on the local Vite dev server in a second tab. Under
+**Recent page requests**, choose **Refresh every 5 seconds**. Reload a page
+and follow a link. Compare the document and route-state rows to see how
+long middleware, the loader and rendering took. A dash means the server
+recorded no timing for that phase.
+
+The newest 50 page requests are also available as `pageRequests` at
+`/_pracht.json`. Restarting the dev server clears them.
+
 ## pracht build
 
 Run a production build: client bundle, server bundle, and SSG/ISG prerendering.

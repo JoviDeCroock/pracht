@@ -150,6 +150,7 @@ async function dispatchRequest<TContext>(ctx: PrachtRequestContext<TContext>): P
   if (agentResponse) return agentResponse;
 
   const match = matchIndexedResolvedRoute(ctx.resolvedApp, ctx.routePathname);
+  const timings = ctx.options.timings;
 
   if (!match) {
     if (ctx.isRouteStateRequest) {
@@ -162,6 +163,7 @@ async function dispatchRequest<TContext>(ctx: PrachtRequestContext<TContext>): P
     // first-party adapter, after static-asset serving) has failed.
     const notFoundMatch = createNotFoundMatch(ctx.resolvedApp, ctx.routePathname);
     if (notFoundMatch && SAFE_METHODS.has(ctx.request.method)) {
+      if (timings) timings.page = { pattern: notFoundMatch.route.path, kind: "document" };
       return renderPage(ctx, notFoundMatch, { isNotFoundPage: true, status: 404 });
     }
 
@@ -171,6 +173,14 @@ async function dispatchRequest<TContext>(ctx: PrachtRequestContext<TContext>): P
         headers: { "content-type": "text/plain; charset=utf-8" },
       }),
     );
+  }
+
+  // Record the initial match even if we redirect or render a fallback page.
+  if (timings) {
+    timings.page = {
+      pattern: match.route.path,
+      kind: ctx.isRouteStateRequest ? "state" : "document",
+    };
   }
 
   // A matched page answers one spelling of its URL under

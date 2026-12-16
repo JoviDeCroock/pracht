@@ -13,6 +13,7 @@ import {
   resolveApp,
   route,
 } from "../src/index.ts";
+import type { PrachtPhaseTimings } from "../src/runtime-timing.ts";
 
 const NOT_FOUND_ROUTE_ID = "__pracht_not_found__";
 
@@ -54,13 +55,16 @@ const registry = {
 
 describe("app-level notFound page", () => {
   it("renders with a 404 status when no route matches", async () => {
+    const timings: PrachtPhaseTimings = {};
     const response = await handlePrachtRequest({
+      timings,
       app: createApp(),
       registry,
       request: new Request("http://localhost/missing"),
     });
 
     expect(response.status).toBe(404);
+    expect(timings.page).toEqual({ pattern: "(not found)", kind: "document" });
     expect(response.headers.get("content-type")).toContain("text/html");
     const html = await response.text();
     expect(html).toContain("<h1>Page not found</h1>");
@@ -288,7 +292,9 @@ describe("notFound() thrown from a loader", () => {
       notFound: "./routes/not-found.tsx",
     });
 
+    const timings: PrachtPhaseTimings = {};
     const response = await handlePrachtRequest({
+      timings,
       app,
       registry: {
         routeModules: {
@@ -307,6 +313,7 @@ describe("notFound() thrown from a loader", () => {
     });
 
     expect(response.status).toBe(404);
+    expect(timings.page).toEqual({ pattern: "/posts/:slug", kind: "document" });
     await expect(response.text()).resolves.toContain("<h1>Page not found</h1>");
   });
 
