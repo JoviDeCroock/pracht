@@ -40,6 +40,11 @@ in between, so when a page seems out of date, check https://pracht.resynapse.dev
    middleware, which finishes before any loader starts. \`defer()\` only what the
    page can render without, and read it with \`use()\` under \`<Suspense>\`.
 
+7. **Choose one handler for a write.** An HTTP-exposed capability gives a
+   form and a typed client the same endpoint. Use an API route when you need
+   a particular HTTP contract, such as a webhook or CSV download. Static
+   exports need an external service for writes.
+
 ## Project layout (manifest apps)
 
 - \`src/routes.ts\` — the app manifest: \`defineApp({ root, shells, middleware, routes, notFound, constraints })\`.

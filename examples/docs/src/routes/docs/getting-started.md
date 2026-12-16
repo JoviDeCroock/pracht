@@ -188,11 +188,10 @@ commands and [Adapters](/docs/adapters) for what each adapter emits.
 
 ## Next steps
 
-Build [your first shared operation](/docs/recipes/first-workflow): a validated note form, session protection, an agent call, and a production build in the runnable example.
+1. [Add a route](/docs/routing) for a book and link to it from the list.
+2. [Choose where the data goes](/docs/data-loading#where-should-the-code-go). Load the books on the page and decide how to save a book.
+3. [Follow a request](/docs/request-lifecycle) to see what the browser fetches when you open a book or refresh its data.
+4. [Choose a rendering mode](/docs/rendering) and [deploy the app](/docs/deployment).
 
-- [Routing](/docs/routing): declare routes, shells, middleware, and render modes in `src/routes.ts`.
-- [Rendering modes](/docs/rendering): choose SSR, SSG, ISG, or SPA per route.
-- [Data loading](/docs/data-loading): fetch data in loaders and handle mutations in API routes.
-- [Adapters](/docs/adapters): deploy to Node.js, Cloudflare Workers, Netlify, Vercel, or a static host.
-- [Agents overview](/docs/agents): expose typed operations to agents and to your own UI.
-- [Coding agents](/docs/coding-agents#the-docs-mcp-server): connect a coding agent to these docs with `claude mcp add --transport http pracht-docs https://pracht.resynapse.dev/mcp`.
+To share an operation between a form and an agent, try
+[your first shared operation](/docs/recipes/first-workflow) in the runnable notes example.

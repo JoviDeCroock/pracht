@@ -13,14 +13,14 @@ const START = [
     body: "Declare routes, shells, and render modes in one manifest.",
   },
   {
-    href: "/docs/capabilities",
-    title: "Capabilities",
-    body: "Expose typed operations to your UI and to agents.",
+    href: "/docs/data-loading#where-should-the-code-go",
+    title: "Working with data",
+    body: "Choose a loader, a shared operation, or an HTTP endpoint.",
   },
   {
-    href: "/docs/coding-agents",
-    title: "Coding agents",
-    body: "Connect these docs and your app graph to an agent.",
+    href: "/docs/recipes/first-workflow",
+    title: "Your first shared operation",
+    body: "Use one handler for a form and an agent call.",
   },
 ];
 

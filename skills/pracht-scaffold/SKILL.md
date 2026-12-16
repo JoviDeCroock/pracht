@@ -1,6 +1,6 @@
 ---
 name: pracht-scaffold
-version: 1.5.1
+version: 1.5.2
 description: |
   Generate pracht routes, shells, middleware, API routes, and capabilities with
   `pracht generate`, editing by hand only when the flags cannot express the
@@ -23,6 +23,11 @@ Parse what the user wants to create and generate it with the CLI. Ask when
 something is ambiguous (render mode, shell assignment). Keep generated code
 minimal — only the exports they actually need — and finish by summarizing what
 was created and how it was wired.
+
+Use a route loader for page data. For a write shared by a form and a typed
+client, generate a capability with HTTP exposure. It already has an endpoint.
+Generate an API route for a specific HTTP contract such as a webhook or file
+download. Static exports need an external service for writes.
 
 ## Always try the CLI first
 

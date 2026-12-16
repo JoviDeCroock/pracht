@@ -1697,7 +1697,7 @@ function createAgentInstructions({
   }
   if (router !== "pages" && adapter.id !== "static") {
     lines.push(
-      "- `pracht generate capability --name notes.search --effect read --expose http` — add a capability (agent-callable operation)",
+      "- `pracht generate capability --name notes.search --effect read --expose http` — add a shared operation with an HTTP endpoint",
     );
   }
   lines.push("- `pracht doctor` — check project health");
@@ -1766,6 +1766,7 @@ function createAgentInstructions({
   }
 
   lines.push("");
+  lines.push(...dataGuide(adapter, router), "");
   lines.push("## Conventions");
   lines.push("");
   lines.push(
@@ -1810,6 +1811,27 @@ function createAgentInstructions({
   lines.push("");
 
   return lines.join("\n");
+}
+
+function dataGuide(adapter, router) {
+  const page = router === "pages" ? "src/pages/index.tsx" : "src/routes/home.tsx";
+  return [
+    "## Working with data",
+    "",
+    `- Load page data in the \`loader\` in \`${page}\`. The component receives it as \`data\`.`,
+    ...(adapter.id === "static"
+      ? [
+          "- This page loads data at build time. Rebuild to publish changes and send writes to an external service.",
+        ]
+      : [
+          router === "pages"
+            ? '- The starter home page is built once. Set `RENDER_MODE = "ssr"` in `src/pages/index.tsx` to load fresh data on each request.'
+            : '- The starter home page is built once. Set `render: "ssr"` on the home route in `src/routes.ts` to load fresh data on each request.',
+          "- Share a write between a form and a typed client with an HTTP-exposed capability. It provides its own endpoint.",
+          "- Use an API route for a webhook, a file download, or an existing form action.",
+        ]),
+    "- Run `pracht docs data-loading` for examples.",
+  ];
 }
 
 function createReadme({
@@ -1986,6 +2008,7 @@ function createReadme({
   // and AGENTS.md — where the same note lives for coding agents — is only
   // seeded when agent tooling is enabled.
   lines.push("");
+  lines.push(...dataGuide(adapter, router), "");
   lines.push("## Navigating");
   lines.push("");
   lines.push(
