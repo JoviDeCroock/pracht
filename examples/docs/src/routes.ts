@@ -55,6 +55,9 @@ export const app = defineApp({
       route("/docs/rendering", () => import("./routes/docs/rendering.md"), {
         id: "rendering",
       }),
+      route("/docs/request-lifecycle", () => import("./routes/docs/request-lifecycle.md"), {
+        id: "request-lifecycle",
+      }),
       route("/docs/islands", () => import("./routes/docs/islands.md"), {
         id: "islands",
       }),
