@@ -12,11 +12,11 @@ Hydration is a per-route setting, so you choose the framework's runtime cost. Th
 | `hydration: "none"` | **0 KB** | 0 KB | Nothing. No script tag is emitted. |
 | `hydration: "islands"` | **8.1 KB** | 18.1 KB | Preact, the island bootstrap, and the island chunks on the page. |
 | `hydration: "islands"`, islands navigation on | **11.8 KB** | 27.9 KB | Islands with `client: { islandsNavigation: true }`. |
-| `hydration: "full"` | **17.4 KB** | 41.5 KB | The above plus the client router: navigation, prefetching, loader fetches. |
-| `hydration: "full"`, prefetching off | **15.7 KB** | 40.5 KB | Full hydration with `client: { prefetch: false }`. |
-| `hydration: "full"`, navigation guards off | **17.2 KB** | 40.7 KB | Full hydration with `client: { navigationGuards: false }`. |
-| `hydration: "full"`, rich data on | **17.7 KB** | 42.2 KB | Full hydration with `client: { richData: true }`. |
-| `hydration: "full"` + `preact/compat` | **18.1 KB** | 43.9 KB | Full hydration with the React compatibility layer in the graph. |
+| `hydration: "full"` | **17.4 KB** | 41.4 KB | The above plus the client router: navigation, prefetching, loader fetches. |
+| `hydration: "full"`, prefetching off | **15.7 KB** | 40.4 KB | Full hydration with `client: { prefetch: false }`. |
+| `hydration: "full"`, navigation guards off | **17.1 KB** | 40.6 KB | Full hydration with `client: { navigationGuards: false }`. |
+| `hydration: "full"`, rich data on | **17.7 KB** | 42.1 KB | Full hydration with `client: { richData: true }`. |
+| `hydration: "full"` + `preact/compat` | **18.1 KB** | 43.7 KB | Full hydration with the React compatibility layer in the graph. |
 
 Gzip is a cold load: the route's chunks plus the chunk the router imports
 after hydration. Raw is the route's chunks only. Both come from
@@ -69,7 +69,13 @@ Route totals count the chunks a route loads *to hydrate*. On a full-hydration ro
 
 ## Route-level code splitting
 
-Each route and shell becomes its own JS chunk, loaded only when needed.
+The browser loads route and shell chunks as you visit pages. The shared client
+entry still grows with the number of route definitions. Use one dynamic route
+such as `/books/:id` for books that share a page component.
+
+On navigation, pracht skips redundant preloads when the browser already has
+the route's dependencies. A page with new styles or shared code can still
+fetch them alongside its JavaScript.
 
 The server knows which route and shell it renders, so it adds `<link rel="modulepreload">` hints to `<head>`. The browser starts downloading the route's chunks before the client entry runs.
 

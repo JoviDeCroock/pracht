@@ -282,6 +282,19 @@ With a nonce-based CSP, return `styleNonce` from the active shell or route
 `head()` and include the same nonce in `style-src`. Static SSG/ISG output cannot
 safely reuse a request nonce; prefer linked CSS or a stable hash there.
 
+## Dynamic client imports
+
+The client entry already contains an `import()` for each route. For a route
+that only imports JavaScript already loaded by the entry, Vite's preload
+table repeats the same hashed URL for no additional parallel work.
+`client-preloads.ts` records the entry's direct imports for each output and
+omits that preload group when every dependency is accounted for. Vite waits
+for stylesheets before invoking `import()`, so keep the group intact for CSS,
+unknown metadata or new dependencies. Custom preload resolvers and asset URL
+renderers own their policy. Document preload tags are independent of this
+optimization. Reproduce the size effect with the 50 and 500 route builds in
+`pnpm bench:check` using the pinned Node version.
+
 ## `Link` preload header and Early Hints
 
 Every document the runtime renders (SSR, SPA shell, streamed, islands, `none`,
