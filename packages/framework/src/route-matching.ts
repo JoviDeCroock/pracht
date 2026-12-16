@@ -110,6 +110,7 @@ export function notePlainPath(pathname: string, segments: string[]): void {
 }
 
 function upperEscapes(segment: string): string {
+  if (!segment.includes("%")) return segment;
   return segment.replace(/%[0-9a-f]{2}/gi, (escape) => escape.toUpperCase());
 }
 
@@ -220,7 +221,9 @@ export function matchIndexedResolvedRoute(
   pathname: string,
 ): RouteMatch | undefined {
   const normalizedPathname = normalizeRoutePath(pathname);
-  const targetSegments = splitPathSegments(normalizedPathname);
+  // Already normalized: only the root can end in a slash, and there are
+  // no empty segments between the leading slash and the end.
+  const targetSegments = normalizedPathname === "/" ? [] : normalizedPathname.slice(1).split("/");
   notePlainPath(normalizedPathname, targetSegments);
   const match = matchIndexedRoute(app.routes, targetSegments);
   return match && { route: match.route, params: match.params, pathname: normalizedPathname };
@@ -408,6 +411,9 @@ export function indexSegments(
       // Only parameters before a catch-all: anything may meet it.
       return Array.from({ length: count }, (_, id) => id);
     }
+    // A length bucket or a static bucket with no competing parameters
+    // needs no merge when the table has no catch-alls.
+    if (!catchAlls.length && !best[1]?.length) return best[0]!;
     const early: number[] = [];
     for (let position = 0; position < catchAlls.length; position += 1) {
       if (catchAllAt[position]! <= upTo) early.push(catchAlls[position]!);
