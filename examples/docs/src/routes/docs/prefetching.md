@@ -9,7 +9,7 @@ After hydration, pracht watches internal links. When a prefetch triggers, it loa
 
 A navigation that was never prefetched makes the same two requests together, so prefetching moves the work earlier rather than changing it.
 
-Every route defaults to `"intent"`, so most apps configure nothing.
+Every route defaults to `"intent"`. Leave that default on link-heavy pages so pracht can wait until hover or focus to match ordinary links. Setting `"viewport"` on a route makes pracht check every link as it appears.
 
 ## Strategies
 

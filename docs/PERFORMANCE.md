@@ -116,6 +116,10 @@ Because that chunk attaches after hydration, `prefetch.ts` cannot rely on DOM
 events alone: on setup it checks `a:hover` to catch a hover that began while the
 chunk was loading, and a `MutationObserver` rescans only added subtrees and
 changed link attributes (`rel`, `data-pracht-speculate`, …) afterwards.
+When no route declares viewport prefetching, initial and subtree scans select
+only links with a prefetch override. Delegated hover and focus handlers resolve
+ordinary links on demand. A route-level viewport strategy requires scanning
+all links because a plain anchor can target that route.
 
 ### What turning it off actually changes
 
