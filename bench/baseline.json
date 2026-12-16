@@ -28,42 +28,42 @@
     {
       "rung": "hydration: full",
       "hydration": "full",
-      "bytes": 42488,
-      "gzipBytes": 16526,
+      "bytes": 42442,
+      "gzipBytes": 16517,
       "lazyGzipBytes": 1285,
-      "coldGzipBytes": 17811
+      "coldGzipBytes": 17802
     },
     {
       "rung": "hydration: full, prefetch off",
       "hydration": "full",
-      "bytes": 41460,
-      "gzipBytes": 16126,
+      "bytes": 41414,
+      "gzipBytes": 16119,
       "lazyGzipBytes": 0,
-      "coldGzipBytes": 16126
+      "coldGzipBytes": 16119
     },
     {
       "rung": "hydration: full, navigation guards off",
       "hydration": "full",
-      "bytes": 41645,
-      "gzipBytes": 16281,
+      "bytes": 41599,
+      "gzipBytes": 16275,
       "lazyGzipBytes": 1284,
-      "coldGzipBytes": 17565
+      "coldGzipBytes": 17559
     },
     {
       "rung": "hydration: full, rich data on",
       "hydration": "full",
-      "bytes": 43170,
-      "gzipBytes": 16800,
+      "bytes": 43124,
+      "gzipBytes": 16792,
       "lazyGzipBytes": 1285,
-      "coldGzipBytes": 18085
+      "coldGzipBytes": 18077
     },
     {
       "rung": "hydration: full + preact/compat",
       "hydration": "full",
-      "bytes": 44962,
-      "gzipBytes": 17285,
+      "bytes": 44759,
+      "gzipBytes": 17203,
       "lazyGzipBytes": 1285,
-      "coldGzipBytes": 18570
+      "coldGzipBytes": 18488
     }
   ],
   "routeScale": [
@@ -71,19 +71,19 @@
       "routes": 50,
       "rung": "hydration: full, 50 routes",
       "hydration": "full",
-      "bytes": 51493,
-      "gzipBytes": 18212,
+      "bytes": 49059,
+      "gzipBytes": 17476,
       "lazyGzipBytes": 1285,
-      "coldGzipBytes": 19497
+      "coldGzipBytes": 18761
     },
     {
       "routes": 500,
       "rung": "hydration: full, 500 routes",
       "hydration": "full",
-      "bytes": 144453,
-      "gzipBytes": 36816,
+      "bytes": 120517,
+      "gzipBytes": 30393,
       "lazyGzipBytes": 1284,
-      "coldGzipBytes": 38100
+      "coldGzipBytes": 31677
     }
   ]
 }

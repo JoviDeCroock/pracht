@@ -20,6 +20,7 @@ import {
   supportsChunkGroupDebugName,
 } from "./chunk-groups.ts";
 import { createEnvSafetyPlugin, PUBLIC_ENV_PREFIX, SERVER_ENV_MODULE_ID } from "./env-safety.ts";
+import { createClientPreloadPlugin } from "./client-preloads.ts";
 import { createServerCssAssetsPlugin } from "./plugin-server-css.ts";
 import { findAppRootModule } from "./plugin-app-root.ts";
 import { createClientModulePrefreshPlugin } from "./client-module-prefresh.ts";
@@ -1199,6 +1200,7 @@ export function pracht(options: PrachtPluginOptions = {}): Plugin[] {
     ...preactPlugins,
     prachtPlugin,
     configuredBasePlugin,
+    createClientPreloadPlugin(),
     clientModuleTransformPlugin,
     ...(clientModulePrefreshPlugin ? [clientModulePrefreshPlugin] : []),
     ...(edgeRuntimeSafetyPlugin ? [edgeRuntimeSafetyPlugin] : []),
