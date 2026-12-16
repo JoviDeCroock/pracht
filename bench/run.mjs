@@ -381,6 +381,7 @@ function printResults(results) {
         const failures = row.failures > 0 ? `  (${row.failures} failed)` : "";
         console.log(
           `  ${label} ${String(row.requestsPerSecond).padStart(6)} req/s  ` +
+            `p50 ${row.latency.p50Ms} ms  p95 ${row.latency.p95Ms} ms  ` +
             `${String(row.retainedBytesPerRequest).padStart(6)} B retained per request${failures}`,
         );
       }
