@@ -1,6 +1,6 @@
 ---
 name: pracht-debug
-version: 1.6.0
+version: 1.7.0
 description: |
   Debug a pracht app root cause first: route matching, loader and API errors,
   rendering and hydration, middleware, HMR, and build failures.
@@ -33,6 +33,7 @@ Reach for these before deep manual inspection:
 | `pracht verify` (`--changed` to scope to git-changed files) | Fast confidence check |
 | `pracht doctor` | Broader broken wiring or missing files |
 | `pracht docs <topic>` / `pracht docs --search <query>` | Docs bundled with the installed CLI — check documented behavior before calling it a bug. Older CLIs lack the command; read https://pracht.resynapse.dev/llms.txt instead |
+| `pracht explain /path --json` | Match a concrete path and compare document, navigation and revalidation behaviour |
 | `pracht inspect routes\|api\|build --json` | The resolved graph — never reconstruct it from source |
 | `GET /_pracht` (JSON at `/_pracht.json`) | Same graph from a running dev server, no CLI needed |
 | MCP `get_runtime_diagnostics({ url })` | Recent server request errors and capability traffic, without a WebMCP browser; use the loopback dev URL including its base |

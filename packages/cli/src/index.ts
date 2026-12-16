@@ -20,6 +20,7 @@ const main = defineCommand({
     docs: () => import("./commands/docs.js").then((m) => m.default),
     doctor: () => import("./commands/doctor.js").then((m) => m.default),
     eval: () => import("./commands/eval.js").then((m) => m.default),
+    explain: () => import("./commands/explain.js").then((m) => m.default),
     generate: () => import("./commands/generate.js").then((m) => m.default),
     inspect: () => import("./commands/inspect.js").then((m) => m.default),
     llms: () => import("./commands/llms.js").then((m) => m.default),
