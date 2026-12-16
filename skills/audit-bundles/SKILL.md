@@ -1,6 +1,6 @@
 ---
 name: audit-bundles
-version: 1.3.0
+version: 1.3.1
 description: |
   Analyze a pracht production build for client bytes per route, heavy vendor
   chunks, and large dependencies, and recommend code-splitting and prefetch
@@ -36,7 +36,8 @@ mode) it emits the transitive client JS chunks with raw and gzip sizes
 total gzip descending. A stale `dist/` produces misleading numbers — rebuild,
 don't reuse.
 
-Start with each chunk’s `sources` list. Follow the named route, shell or island
+Start with each chunk’s `sources` list. For shared chunks, check
+`routes[].sharedImports` for additional origins specific to that page. Follow the named route, shell or island
 imports to locate the dependency. Count a URL once even if several roots
 include it. For older reports without attribution, use the manifest below.
 

@@ -360,7 +360,9 @@ shared entry (full hydration)
 Each chunk has `sources` with the kind and file of each entry whose
 static import closure contains the chunk. The text view shows up to three.
 Measurement is cached by URL, attribution is scoped to the page, and shared
-entry dependencies appear once in the full-hydration shared section.
+entry sizes appear once in the full-hydration shared section. When a route or
+shell imports a shared URL, its page records the URL and all applicable sources
+in `sharedImports`. These entries contribute no additional bytes.
 Islands use their own bootstrap and module roots even for overlapping URLs.
 
 ### JSON output

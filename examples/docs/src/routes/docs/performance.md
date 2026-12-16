@@ -71,7 +71,11 @@ If both the page and its layout import a chart library, both can appear
 under the same chunk. Its bytes count once.
 
 Use `pracht build --json` for every chunk’s complete `sources` list.
-Each source has a `kind` and a `file`. Islands totals include all possible
+Each source has a `kind` and a `file`. For chunks marked `(shared)`, check
+the page’s `sharedImports` to see which route or shell also imports them.
+The shared entry lists their size once.
+
+Islands totals include all possible
 islands, so treat them as upper bounds. Set per-route
 [budgets](/docs/reference/config) to catch regressions.
 

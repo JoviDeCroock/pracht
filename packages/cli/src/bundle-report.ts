@@ -70,6 +70,8 @@ export interface RouteBundle {
   hydration?: string;
   /** Route-specific chunks (route module + shell, excluding shared entry chunks). */
   chunks: BundleChunk[];
+  /** Shared chunks also imported by this page. Sizes live in report.shared. */
+  sharedImports?: Pick<BundleChunk, "url" | "sources">[];
   routeBytes: number;
   routeGzipBytes: number;
   /**
@@ -254,8 +256,12 @@ export function collectBundleReport({
       kind: "route",
       file: route.file,
     });
-    for (const url of origins.keys()) {
-      if (shared.has(url)) origins.delete(url);
+    const sharedImports: NonNullable<RouteBundle["sharedImports"]> = [];
+    for (const [url, sources] of origins) {
+      const client = shared.get(url);
+      if (!client) continue;
+      sharedImports.push({ url, sources: [...client, ...sources] });
+      origins.delete(url);
     }
     const chunks = chunksFor(origins);
     const routeBytes = sumBytes(chunks);
@@ -266,6 +272,7 @@ export function collectBundleReport({
       path: route.path,
       render: route.render ?? "ssr",
       chunks,
+      ...(sharedImports.length ? { sharedImports } : {}),
       routeBytes,
       routeGzipBytes,
       totalBytes: routeBytes + sharedBytes,
@@ -390,6 +397,9 @@ export function formatBundleReport(report: BundleReport, options: FormatOptions 
       kind: "header",
     });
     for (const chunk of route.chunks) addChunk(chunk);
+    for (const { url, sources } of route.sharedImports ?? []) {
+      rows.push({ label: `  ${url} (shared)`, raw: "", gzip: "", kind: "chunk", sources });
+    }
     const totalLabel =
       route.hydration === "islands"
         ? "  total (islands bootstrap + islands, no shared entry)"
@@ -433,7 +443,7 @@ export function formatBundleReport(report: BundleReport, options: FormatOptions 
     } else if (row.kind === "total") {
       lines.push(paint(line, "36", color));
     } else {
-      lines.push(paint(line, "2", color));
+      lines.push(paint(line.trimEnd(), "2", color));
       const sources = row.sources ?? [];
       for (const source of sources.slice(0, 3)) {
         lines.push(paint(`    ↳ ${source.kind} ${source.file}`, "2", color));

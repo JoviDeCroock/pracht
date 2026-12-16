@@ -170,6 +170,39 @@ describe("collectBundleReport", () => {
     expect(formatBundleReport(report)).toContain("↳ shell ./shell.tsx");
   });
 
+  it("keeps shared chunk origins local to the page and bills the shared entry once", () => {
+    const url = "/assets/vendor.js";
+    const report = collectBundleReport({
+      clientDir: createClientDirFixture({ "assets/vendor.js": VENDOR_JS }),
+      clientEntryJs: [url],
+      jsManifest: { "a.tsx": [url], "b.tsx": [url], "shell.tsx": [url] },
+      routes: [
+        { path: "/a", file: "a.tsx", shellFile: "shell.tsx" },
+        { path: "/b", file: "b.tsx" },
+      ],
+    });
+    const [a, b] = report.routes;
+    const client = { kind: "client", file: "virtual:pracht/client" };
+    expect(report.shared.chunks[0].sources).toEqual([client]);
+    expect(a.sharedImports).toEqual([
+      {
+        url,
+        sources: [client, { kind: "shell", file: "shell.tsx" }, { kind: "route", file: "a.tsx" }],
+      },
+    ]);
+    expect(b.sharedImports).toEqual([{ url, sources: [client, { kind: "route", file: "b.tsx" }] }]);
+    for (const route of report.routes) {
+      expect(route.chunks).toEqual([]);
+      expect(route.routeGzipBytes).toBe(0);
+      expect(route.totalBytes).toBe(VENDOR_JS.length);
+      expect(route.totalGzipBytes).toBe(gzipSize(VENDOR_JS));
+    }
+    const output = formatBundleReport(report);
+    expect(output).toContain("/assets/vendor.js (shared)");
+    expect(output).toContain("↳ shell shell.tsx");
+    expect(output).toContain("↳ route b.tsx");
+  });
+
   it("resolves route files through suffix matching like the runtime manifest", () => {
     const report = createFixtureReport();
     // Route files were "./routes/home.tsx" while manifest keys are
