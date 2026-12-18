@@ -1,5 +1,26 @@
 # @pracht/cli
 
+## 1.19.0
+
+### Minor Changes
+
+- [#549](https://github.com/JoviDeCroock/pracht/pull/549) [`a878096`](https://github.com/JoviDeCroock/pracht/commit/a8780967f79490bf3e181238ef224d4f37e81502) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - See which routes, shells, islands and client entries bring each JavaScript chunk into a page with `pracht build --analyze`.
+
+- [#542](https://github.com/JoviDeCroock/pracht/pull/542) [`b6abec1`](https://github.com/JoviDeCroock/pracht/commit/b6abec1737ff5871194b782c9eb3d0e33e5f5381) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - `pracht dev-mcp --skills` serves every pracht agent skill over the MCP skills extension (`skill://<name>/SKILL.md`), matching the installed CLI, so MCP clients that support skills need no `pracht skills add`.
+
+- [#548](https://github.com/JoviDeCroock/pracht/pull/548) [`bc6008b`](https://github.com/JoviDeCroock/pracht/commit/bc6008b9574013d97bc14567038a438568e344e1) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Run `pracht doctor --adapter <target>` to check deployment requirements before switching adapters.
+
+- [#546](https://github.com/JoviDeCroock/pracht/pull/546) [`c5b5e17`](https://github.com/JoviDeCroock/pracht/commit/c5b5e1708533ea803a0e4cd9aaf17b79fe9ca1ee) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Use `pracht explain /path` to see how a page loads, navigates and refreshes its data.
+
+- [#540](https://github.com/JoviDeCroock/pracht/pull/540) [`e06d89a`](https://github.com/JoviDeCroock/pracht/commit/e06d89a483764568ec953dd4b69e991f6dcf981c) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Add service worker support: `pracht build` bundles `src/service-worker.ts`, registers it from every page, and gives it the build's precache lists through `virtual:pracht/service-worker`, with `serveOffline()` from `@pracht/core/service-worker` to make prerendered pages work offline.
+
+### Patch Changes
+
+- [#553](https://github.com/JoviDeCroock/pracht/pull/553) [`6acab67`](https://github.com/JoviDeCroock/pracht/commit/6acab6744746fd4566ac39b6867a7a49e8b05364) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - The starter and CLI guides now explain when to use a loader, a capability, or an API route.
+- Updated dependencies [[`cc07b2f`](https://github.com/JoviDeCroock/pracht/commit/cc07b2f33353dc95ee8ee27d088e52a7d4e228d7), [`aa469b7`](https://github.com/JoviDeCroock/pracht/commit/aa469b75cc9b461224728132458f485e609ffebe), [`5050f08`](https://github.com/JoviDeCroock/pracht/commit/5050f087bccc16202d8775d22e9ab58c7753e710), [`d316c57`](https://github.com/JoviDeCroock/pracht/commit/d316c57a1f326da686360176e2c5bf45dba98202), [`e06d89a`](https://github.com/JoviDeCroock/pracht/commit/e06d89a483764568ec953dd4b69e991f6dcf981c)]:
+  - @pracht/core@1.1.0
+  - @pracht/capabilities@1.1.0
+
 ## 1.18.1
 
 ### Patch Changes
