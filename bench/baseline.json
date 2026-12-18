@@ -28,42 +28,42 @@
     {
       "rung": "hydration: full",
       "hydration": "full",
-      "bytes": 42442,
-      "gzipBytes": 16517,
+      "bytes": 42509,
+      "gzipBytes": 16542,
       "lazyGzipBytes": 1285,
-      "coldGzipBytes": 17802
+      "coldGzipBytes": 17827
     },
     {
       "rung": "hydration: full, prefetch off",
       "hydration": "full",
-      "bytes": 41414,
-      "gzipBytes": 16119,
+      "bytes": 41484,
+      "gzipBytes": 16150,
       "lazyGzipBytes": 0,
-      "coldGzipBytes": 16119
+      "coldGzipBytes": 16150
     },
     {
       "rung": "hydration: full, navigation guards off",
       "hydration": "full",
-      "bytes": 41599,
-      "gzipBytes": 16275,
-      "lazyGzipBytes": 1284,
-      "coldGzipBytes": 17559
+      "bytes": 41668,
+      "gzipBytes": 16295,
+      "lazyGzipBytes": 1286,
+      "coldGzipBytes": 17581
     },
     {
       "rung": "hydration: full, rich data on",
       "hydration": "full",
-      "bytes": 43124,
-      "gzipBytes": 16792,
+      "bytes": 43192,
+      "gzipBytes": 16818,
       "lazyGzipBytes": 1285,
-      "coldGzipBytes": 18077
+      "coldGzipBytes": 18103
     },
     {
       "rung": "hydration: full + preact/compat",
       "hydration": "full",
-      "bytes": 44759,
-      "gzipBytes": 17203,
+      "bytes": 44827,
+      "gzipBytes": 17224,
       "lazyGzipBytes": 1285,
-      "coldGzipBytes": 18488
+      "coldGzipBytes": 18509
     }
   ],
   "routeScale": [
@@ -71,19 +71,19 @@
       "routes": 50,
       "rung": "hydration: full, 50 routes",
       "hydration": "full",
-      "bytes": 49059,
-      "gzipBytes": 17476,
+      "bytes": 49127,
+      "gzipBytes": 17501,
       "lazyGzipBytes": 1285,
-      "coldGzipBytes": 18761
+      "coldGzipBytes": 18786
     },
     {
       "routes": 500,
       "rung": "hydration: full, 500 routes",
       "hydration": "full",
-      "bytes": 120517,
-      "gzipBytes": 30393,
-      "lazyGzipBytes": 1284,
-      "coldGzipBytes": 31677
+      "bytes": 120585,
+      "gzipBytes": 30418,
+      "lazyGzipBytes": 1286,
+      "coldGzipBytes": 31704
     }
   ]
 }

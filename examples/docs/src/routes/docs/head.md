@@ -9,7 +9,8 @@ A route module controls its document's `<head>` with a `head` export and its HTT
 
 Export `head` from a route to set the page title, meta tags, and links. It
 receives the loader's arguments plus its `data`, so each page can set a title
-from its own content:
+from its own content. Client navigation and revalidation update the document
+title to match; other head tags change only on a document load:
 
 ```ts [src/routes/product.tsx]
 import type { HeadArgs } from "@pracht/core";

@@ -538,6 +538,72 @@ describe("initClientRouter", () => {
     expect(root.textContent).toContain("Product 2");
   });
 
+  it("updates the document title from head() after client navigation", async () => {
+    const app = resolveApp(
+      defineApp({
+        routes: [
+          route("/", "./routes/home.tsx", { id: "home", render: "ssr", hasHead: true }),
+          route("/next", "./routes/next.tsx", { id: "next", render: "ssr", hasHead: true }),
+          route("/missing", "./routes/missing.tsx", {
+            id: "missing",
+            render: "ssr",
+            hasHead: true,
+          }),
+          route("/untitled", "./routes/untitled.tsx", {
+            id: "untitled",
+            render: "ssr",
+            hasHead: true,
+          }),
+        ],
+      }),
+    );
+    document.title = "Home";
+    let titleSeenByRender: string | undefined;
+    fetchSpy
+      .mockResolvedValueOnce(createJsonResponse({ data: null, title: "Next" }))
+      .mockResolvedValueOnce(
+        createJsonResponse(
+          { error: { message: "Gone", name: "PrachtHttpError", status: 410 }, title: "Gone" },
+          { status: 410 },
+        ),
+      )
+      .mockResolvedValueOnce(createJsonResponse({ data: null }));
+
+    await initClientRouter({
+      app,
+      routeModules: {
+        "./routes/home.tsx": async () => ({ default: () => h("main", null, "Home") }),
+        "./routes/next.tsx": async () => ({
+          default: () => {
+            titleSeenByRender = document.title;
+            return h("main", null, "Next");
+          },
+        }),
+        "./routes/missing.tsx": async () => ({
+          default: () => h("main", null, "Missing"),
+          ErrorBoundary: () => h("main", null, "Error"),
+        }),
+        "./routes/untitled.tsx": async () => ({ default: () => h("main", null, "Untitled") }),
+      },
+      shellModules: {},
+      initialState: { data: null, routeId: "home", url: "/" },
+      root,
+      findModuleKey: (_modules, file) => file,
+    });
+
+    await window.__PRACHT_NAVIGATE__!("/next");
+    expect(document.title).toBe("Next");
+    expect(titleSeenByRender).toBe("Next");
+
+    await window.__PRACHT_NAVIGATE__!("/missing");
+    expect(document.title).toBe("Gone");
+
+    // No head() title: whatever the app set is left alone.
+    document.title = "Set by the app";
+    await window.__PRACHT_NAVIGATE__!("/untitled");
+    expect(document.title).toBe("Set by the app");
+  });
+
   it("updates generated font CSS and preloads after client navigation", async () => {
     const app = resolveApp(
       defineApp({

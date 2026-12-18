@@ -314,6 +314,7 @@ test("pracht build emits a deployable Node server entry", async () => {
         refreshedAt: "Build time",
       },
       fontHead: { preloadLinks: [], css: "" },
+      title: "Pracht Example",
     });
 
     const homeHeaderRouteStateResponse = await fetch(`http://127.0.0.1:${port}/`, {
@@ -330,6 +331,7 @@ test("pracht build emits a deployable Node server entry", async () => {
         ],
       },
       fontHead: { preloadLinks: [], css: "" },
+      title: "Pracht Example",
     });
 
     const homeQueryRouteStateResponse = await fetch(`http://127.0.0.1:${port}/?_data=1`);
@@ -344,6 +346,7 @@ test("pracht build emits a deployable Node server entry", async () => {
         ],
       },
       fontHead: { preloadLinks: [], css: "" },
+      title: "Pracht Example",
     });
 
     // Hashed assets should have immutable cache headers

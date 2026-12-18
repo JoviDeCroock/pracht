@@ -28,15 +28,23 @@ describe("route-state responses", () => {
 
     const response = await routeStateRequest(() => ({ items: ["a", "b"] }));
 
-    expect(await response.json()).toMatchObject({ data: { items: ["a", "b"] }, fontHead: {} });
+    expect(await response.json()).toMatchObject({
+      data: { items: ["a", "b"] },
+      fontHead: {},
+      title: "Home",
+    });
     // A large loader payload used to be cloned and parsed a second time here,
     // only to return the original unchanged.
     expect(clone).not.toHaveBeenCalled();
   });
 
-  it("still gain font fragments when a loader answers with its own JSON", async () => {
+  it("still gain font fragments and the title when a loader answers with its own JSON", async () => {
     const response = await routeStateRequest(() => Response.json({ data: { own: true } }));
 
-    expect(await response.json()).toMatchObject({ data: { own: true }, fontHead: {} });
+    expect(await response.json()).toMatchObject({
+      data: { own: true },
+      fontHead: {},
+      title: "Home",
+    });
   });
 });

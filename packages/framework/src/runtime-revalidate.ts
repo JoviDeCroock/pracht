@@ -75,8 +75,10 @@ export async function revalidateRouteData(
   // request, so a result that settles after navigation cannot overwrite the
   // new route's data. Font state lives outside that provider in document.head;
   // apply the same ownership check before mutating it.
-  if (result.fontHead && runtimeOwnsCurrentLocation(runtime)) {
-    applyFontHeadFragments(result.fontHead);
+  if (runtimeOwnsCurrentLocation(runtime)) {
+    if (result.fontHead) applyFontHeadFragments(result.fontHead);
+    // `head()` can title the page from its loader data.
+    if (result.title != null) document.title = result.title;
   }
   runtime?.setData(result.data);
   // No shell is claimed on this request, so the shell loader ran too.

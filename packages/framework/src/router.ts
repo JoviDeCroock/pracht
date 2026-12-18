@@ -1074,6 +1074,9 @@ export async function initClientRouter(options: InitClientRouterOptions): Promis
       };
       let fontHead: FontHeadFragments | undefined =
         match.route.hasHead === false ? NO_FONT_HEAD : undefined;
+      // `head()` is stripped from the client bundle, so the server sends the
+      // title along with the route state.
+      let headTitle: string | undefined;
       try {
         const result = await statePromise;
         if (stale(navigation)) return;
@@ -1121,6 +1124,7 @@ export async function initClientRouter(options: InitClientRouterOptions): Promis
           return;
         }
 
+        headTitle = result.title;
         if (result.type === "error") {
           if (result.error.status === 404 && app.notFound) {
             const routeModule = (await routeModPromise?.catch(() => null)) as {
@@ -1238,6 +1242,9 @@ export async function initClientRouter(options: InitClientRouterOptions): Promis
           }
         };
         if (fontHead) applyFontHeadFragments(fontHead);
+        // Before the render, so the page's own effects can still override it
+        // and the navigation announcement reads the new title.
+        if (headTitle != null) document.title = headTitle;
         applyRouteState(routeState);
       };
       const useViewTransition = opts?.viewTransition ?? app.viewTransitions === true;

@@ -155,7 +155,7 @@ navigation — including navigating _to_ SSR routes.
 
 | Request | Response | Notes |
 |---------|----------|-------|
-| `GET /dashboard` (route-state) | JSON `{ data, fontHead }` | ~no HTML rendering; empty fragments clear fonts from the previous route |
+| `GET /dashboard` (route-state) | JSON `{ data, fontHead, title? }` | ~no HTML rendering; empty fragments clear fonts from the previous route, and `title` (from merged `head()`) becomes `document.title` |
 | `import(route.js)` | JS chunk | Cached after first visit |
 
 **Loader runs:** On the server, same as a full request — but only JSON is returned.
@@ -439,7 +439,7 @@ x-pracht-route-state-request: 1
                                  match route
                                  run middleware
                                  run loader
-                                 return JSON { data, fontHead }
+                                 return JSON { data, fontHead, title? }
 ◄───────────────────────────────────────────────────────────
 200 application/json
 Vary: x-pracht-route-state-request

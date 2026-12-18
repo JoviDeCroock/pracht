@@ -28,7 +28,14 @@ const RICH_ROUTE_DATA =
  * shell has a loader and the request did not claim to hold its data already.
  */
 export type RouteStateResult =
-  | { type: "data"; data: unknown; shell?: { data: unknown }; fontHead?: FontHeadFragments }
+  | {
+      type: "data";
+      data: unknown;
+      shell?: { data: unknown };
+      fontHead?: FontHeadFragments;
+      /** The merged shell and route `head().title`, when either sets one. */
+      title?: string;
+    }
   /**
    * `location` is absent for an opaque redirect: the fetch was made with
    * `redirect: "manual"`, and an opaque response exposes neither the status
@@ -42,6 +49,7 @@ export type RouteStateResult =
       error: SerializedRouteError;
       shell?: { data: unknown };
       fontHead?: FontHeadFragments;
+      title?: string;
     };
 
 /**
@@ -211,6 +219,7 @@ export async function fetchPrachtRouteState(
     data?: unknown;
     shellData?: unknown;
     fontHead?: FontHeadFragments;
+    title?: string;
     error?: SerializedRouteError;
     redirect?: string;
     root?: unknown;
@@ -227,6 +236,7 @@ export async function fetchPrachtRouteState(
       return {
         error: json.error,
         fontHead: json.fontHead,
+        title: json.title,
         type: "error",
         ...(SHELL_LOADERS_ENABLED && "shellData" in json
           ? { shell: { data: tagged ? decodeRouteData(json.shellData) : json.shellData } }
@@ -250,6 +260,7 @@ export async function fetchPrachtRouteState(
   return {
     data: tagged ? decodeRouteData(json.data) : json.data,
     fontHead: json.fontHead,
+    title: json.title,
     type: "data",
     ...(SHELL_LOADERS_ENABLED && "shellData" in json
       ? { shell: { data: tagged ? decodeRouteData(json.shellData) : json.shellData } }
