@@ -155,10 +155,15 @@ navigation — including navigating _to_ SSR routes.
 
 | Request | Response | Notes |
 |---------|----------|-------|
-| `GET /dashboard` (route-state) | JSON `{ data, fontHead, title? }` | ~no HTML rendering; empty fragments clear fonts from the previous route, and `title` (from merged `head()`) becomes `document.title` |
+| `GET /dashboard` (route-state) | JSON `{ data, fontHead, title? }` | No HTML render. Empty fragments clear the previous route's fonts. The merged `head()` title replaces `document.title`. |
 | `import(route.js)` | JS chunk | Cached after first visit |
 
 **Loader runs:** On the server, same as a full request — but only JSON is returned.
+
+On navigation and revalidation, a missing title clears the previous title.
+The same applies when a headless route skips the fetch. On initial boot from
+a static fallback document, the router keeps the fallback title if the route
+supplies none.
 
 ---
 

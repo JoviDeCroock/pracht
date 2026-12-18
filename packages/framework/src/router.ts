@@ -1175,15 +1175,15 @@ export async function initClientRouter(options: InitClientRouterOptions): Promis
         ) {
           return;
         }
-        if (!opts?._staticFallback) {
-          fontHead = NO_FONT_HEAD;
-        }
+        fontHead = NO_FONT_HEAD;
       }
 
-      // The fallback document owns generic head metadata shared by every URL
-      // it rewrites. A loaderless/headless SPA route takes the no-fetch branch
-      // above, so preserve those document fonts outside the catch path too.
-      if (opts?._staticFallback) fontHead = undefined;
+      // The fallback document supplies shared metadata even when the route
+      // needs no state fetch or its state file is missing.
+      if (IS_STATIC_TARGET && opts?._staticFallback) {
+        fontHead = undefined;
+        headTitle ??= document.title;
+      }
 
       // Module imports started above are already in-flight. History moves only
       // once they have resolved, so the URL bar never shows a page that is not
@@ -1244,7 +1244,7 @@ export async function initClientRouter(options: InitClientRouterOptions): Promis
         if (fontHead) applyFontHeadFragments(fontHead);
         // Before the render, so the page's own effects can still override it
         // and the navigation announcement reads the new title.
-        if (headTitle != null) document.title = headTitle;
+        document.title = headTitle ?? "";
         applyRouteState(routeState);
       };
       const useViewTransition = opts?.viewTransition ?? app.viewTransitions === true;
@@ -1721,8 +1721,7 @@ const NO_SCROLL: FocusOptions = { preventScroll: true };
  * navigation to another page. Focus starts over on the page's `autofocus`
  * element, else on the body so the next Tab starts at the top, unless the app
  * already moved focus somewhere else. A visually hidden live region then reads
- * out the page: a title the app set, else its first heading, else its path
- * (the title still names the page being left).
+ * out the page: a changed title, else its first heading, else its path.
  */
 function settlePageFocus(
   root: HTMLElement,

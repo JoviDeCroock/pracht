@@ -538,7 +538,7 @@ describe("initClientRouter", () => {
     expect(root.textContent).toContain("Product 2");
   });
 
-  it("updates the document title from head() after client navigation", async () => {
+  it.each([true, false])("clears the title for untitled routes (hasHead: %s)", async (hasHead) => {
     const app = resolveApp(
       defineApp({
         routes: [
@@ -552,11 +552,13 @@ describe("initClientRouter", () => {
           route("/untitled", "./routes/untitled.tsx", {
             id: "untitled",
             render: "ssr",
-            hasHead: true,
+            hasHead,
+            hasLoader: false,
           }),
         ],
       }),
     );
+    root.innerHTML = "<main>Home</main>";
     document.title = "Home";
     let titleSeenByRender: string | undefined;
     fetchSpy
@@ -598,10 +600,9 @@ describe("initClientRouter", () => {
     await window.__PRACHT_NAVIGATE__!("/missing");
     expect(document.title).toBe("Gone");
 
-    // No head() title: whatever the app set is left alone.
-    document.title = "Set by the app";
     await window.__PRACHT_NAVIGATE__!("/untitled");
-    expect(document.title).toBe("Set by the app");
+    expect(document.title).toBe("");
+    expect(fetchSpy).toHaveBeenCalledTimes(hasHead ? 3 : 2);
   });
 
   it("updates generated font CSS and preloads after client navigation", async () => {
@@ -796,11 +797,11 @@ describe("initClientRouter", () => {
     // The first request is slow and answers with older data than the second.
     let releaseFirst!: () => void;
     const firstResponse = new Promise<Response>((resolve) => {
-      releaseFirst = () => resolve(createJsonResponse({ data: { count: 2 } }));
+      releaseFirst = () => resolve(createJsonResponse({ data: { count: 2 }, title: "Two" }));
     });
     fetchSpy
       .mockReturnValueOnce(firstResponse)
-      .mockResolvedValueOnce(createJsonResponse({ data: { count: 3 } }));
+      .mockResolvedValueOnce(createJsonResponse({ data: { count: 3 }, title: "Three" }));
 
     const first = revalidate();
     const second = revalidate();
@@ -813,6 +814,7 @@ describe("initClientRouter", () => {
     await expect(first).resolves.toEqual({ count: 2 });
     await flush();
     expect(root.querySelector("#count")?.textContent).toBe("3");
+    expect(document.title).toBe("Three");
 
     // A handler holding `revalidate` from an earlier render is ordered against
     // one from the current render, although the two see different runtime values.
@@ -821,6 +823,7 @@ describe("initClientRouter", () => {
     await stale();
     await flush();
     expect(root.querySelector("#count")?.textContent).toBe("4");
+    expect(document.title).toBe("");
     let releaseStale!: () => void;
     fetchSpy
       .mockReturnValueOnce(

@@ -2,4 +2,4 @@
 "@pracht/core": patch
 ---
 
-Client navigation and revalidation now update the document title from the new page's `head()`, instead of leaving the previous page's title in the tab.
+Client navigation and revalidation now use the route or shell title from `head()` and clear the tab title when neither provides one.
