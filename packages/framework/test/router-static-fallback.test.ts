@@ -101,6 +101,7 @@ describe("static fallback router readiness", () => {
   it("publishes readiness only after the fallback route commits", async () => {
     document.head.innerHTML =
       '<link data-pracht-font-preload rel="preload" as="font" href="/fallback.woff2"><style data-pracht-fonts>@font-face{font-family:"Fallback"}</style>';
+    document.title = "Fallback";
     let releaseImport!: () => void;
     const importGate = new Promise<void>((resolve) => {
       releaseImport = resolve;
@@ -152,6 +153,7 @@ describe("static fallback router readiness", () => {
 
     releaseImport();
     await initialization;
+    expect(document.title).toBe("Fallback");
 
     expect(root.textContent).toBe("Item 42");
     expect(window.__PRACHT_ROUTER_READY__).toBe(true);

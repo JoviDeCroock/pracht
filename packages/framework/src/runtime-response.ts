@@ -110,6 +110,7 @@ export function jsonErrorResponse(
   routeError: SerializedRouteError,
   options: {
     fontHead?: FontHeadFragments;
+    title?: string;
     isRouteStateRequest: boolean;
     shellState?: { data: unknown; wire: unknown };
   },
@@ -123,6 +124,7 @@ export function jsonErrorResponse(
       error: routeError,
       ...(options.shellState ? { shellData: options.shellState.wire } : {}),
       ...(options.fontHead ? { fontHead: options.fontHead } : {}),
+      ...(options.title !== undefined ? { title: options.title } : {}),
     }),
     {
       status: routeError.status,
@@ -256,6 +258,7 @@ export async function renderRouteErrorResponse<TContext>(options: {
 
   if (options.isRouteStateRequest) {
     let fontHead = collectFontHeadFragments([]);
+    let title: string | undefined;
     try {
       const head = await mergeErrorHeadMetadata(
         shellModule,
@@ -263,12 +266,14 @@ export async function renderRouteErrorResponse<TContext>(options: {
         options.routeArgs,
       );
       fontHead = collectFontHeadFragments(head.fonts ?? []);
+      if (typeof head.title === "string") title = head.title;
     } catch {
       // Error rendering must preserve the original route failure even if
       // optional head enrichment cannot be evaluated.
     }
     return jsonErrorResponse(routeErrorWithDiagnostics, {
       fontHead,
+      title,
       isRouteStateRequest: true,
       shellState: options.shellState,
     });

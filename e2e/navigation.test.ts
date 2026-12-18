@@ -68,6 +68,29 @@ test("a client navigation starts focus over and announces the new page", async (
   expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
 });
 
+test("a client navigation updates the document title from the new page's head()", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await waitForRouter(page);
+  await expect(page).toHaveTitle("Pracht Example");
+
+  await page.evaluate(() => {
+    (window as any).__NAV_TOKEN__ = true;
+  });
+  await page.click("#slow-link");
+  await page.waitForURL("/slow");
+  await expect(page.locator("h1")).toContainText("Slow page");
+  await expect(page).toHaveTitle("Slow page");
+  await expect(page.locator("[data-pracht-announcer]")).toHaveText("Slow page");
+
+  // Links back to the home page, still without a document load.
+  await page.evaluate(() => (window as any).__PRACHT_NAVIGATE__("/"));
+  await page.waitForURL("/");
+  await expect(page).toHaveTitle("Pracht Example");
+  expect(await page.evaluate(() => (window as any).__NAV_TOKEN__ === true)).toBe(true);
+});
+
 // ---------------------------------------------------------------------------
 // Route chunk that fails to load (an open tab after a deploy removed it)
 // ---------------------------------------------------------------------------

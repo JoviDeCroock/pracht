@@ -10,12 +10,12 @@
  * route edit reloaded the document, which fetched the new data as a side
  * effect.
  *
- * Re-fetching route state gives back loader data and font state without giving
- * up what Fast Refresh bought. Modules that own document `headers()` reload
- * instead because a fetch cannot update the active document's response
- * headers. Other `head()` output is deliberately not re-applied: head metadata
- * is server-rendered and does not follow the client router, and dev matching
- * production matters more than a fresh `<title>` here.
+ * Re-fetching route state gives back loader data, font state, and the title
+ * without giving up what Fast Refresh bought. Modules that own document
+ * `headers()` reload instead because a fetch cannot update the active
+ * document's response headers. Other `head()` output is deliberately not
+ * re-applied: like client navigation in production, only the title and fonts
+ * follow the client router.
  *
  * The listener is installed by the generated client entry (the only module in
  * the graph with an `import.meta.hot` of its own), and the whole path is dead

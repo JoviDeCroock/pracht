@@ -1069,7 +1069,7 @@ Server side (`runtime-page.ts`):
 - Its data (`defer()` values resolved; shell data never streams) is provided
   through `ShellDataContext` (`runtime-shell-data.ts`), serialized as
   `shellData` in the hydration state and the route-state JSON
-  (`{ data, shellData?, fontHead }`), and kept on error responses when only the
+  (`{ data, shellData?, fontHead, title? }`), and kept on error responses when only the
   route loader failed. `shellData` is absent when the shell has no loader or
   the loader did not run. Shell `head()` and `headers()` do not receive it.
 - A route-state request carrying `x-pracht-shell-data: <name>` whose value is

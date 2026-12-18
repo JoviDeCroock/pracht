@@ -265,6 +265,7 @@ async function attachFontHeadToRouteStateResponse<TContext>(options: {
   const shellModule =
     shellModuleResult.status === "fulfilled" ? shellModuleResult.value : undefined;
   let fontHead = collectFontHeadFragments([]);
+  let title: string | undefined;
   try {
     const data = body.data;
     const head =
@@ -272,11 +273,13 @@ async function attachFontHeadToRouteStateResponse<TContext>(options: {
         ? await mergeHeadMetadata(shellModule, routeModule, routeArgs, data)
         : await mergeErrorHeadMetadata(shellModule, routeModule, routeArgs);
     fontHead = collectFontHeadFragments(head.fonts ?? []);
+    if (typeof head.title === "string") title = head.title;
   } catch {}
   return Response.json(
     {
       ...body,
       fontHead,
+      ...(title !== undefined ? { title } : {}),
     },
     {
       status: response.status,
@@ -521,10 +524,12 @@ async function runPageLoaders<TContext>(
 
 /**
  * The route-state (`_data`) representation: loader data plus the font
- * fragments the client needs to keep route-scoped registrations in sync.
+ * fragments and document title the client needs to keep route-scoped head
+ * state in sync.
  *
  * Route head exports are stripped from the client bundle, which is why the
- * fragments have to be generated here rather than derived in the browser.
+ * fragments and title have to be generated here rather than derived in the
+ * browser.
  */
 async function buildRouteStateResponse<TContext>(
   job: PageRenderJob<TContext>,
@@ -541,6 +546,7 @@ async function buildRouteStateResponse<TContext>(
   const body: Record<string, unknown> = job.shellState
     ? { data: encodedData, shellData: job.shellState.wire, fontHead }
     : { data: encodedData, fontHead };
+  if (typeof head.title === "string") body.title = head.title;
   // The app root's snapshot is plain JSON, whatever the data encoding.
   if (root !== undefined) body.root = root;
   const response = withRouteResponseHeaders(ownResponse(Response.json(body)), {
