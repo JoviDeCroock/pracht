@@ -1,5 +1,23 @@
 # @pracht/core
 
+## 1.1.0
+
+### Minor Changes
+
+- [#547](https://github.com/JoviDeCroock/pracht/pull/547) [`d316c57`](https://github.com/JoviDeCroock/pracht/commit/d316c57a1f326da686360176e2c5bf45dba98202) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Compare recent document and route-state requests with per-phase timings in the dev server’s `/_pracht` page.
+
+- [#540](https://github.com/JoviDeCroock/pracht/pull/540) [`e06d89a`](https://github.com/JoviDeCroock/pracht/commit/e06d89a483764568ec953dd4b69e991f6dcf981c) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Add service worker support: `pracht build` bundles `src/service-worker.ts`, registers it from every page, and gives it the build's precache lists through `virtual:pracht/service-worker`, with `serveOffline()` from `@pracht/core/service-worker` to make prerendered pages work offline.
+
+### Patch Changes
+
+- [#556](https://github.com/JoviDeCroock/pracht/pull/556) [`cc07b2f`](https://github.com/JoviDeCroock/pracht/commit/cc07b2f33353dc95ee8ee27d088e52a7d4e228d7) Thanks [@andrewiggins](https://github.com/andrewiggins)! - Client navigation and revalidation now use the route or shell title from `head()` and clear the tab title when neither provides one.
+
+- [#551](https://github.com/JoviDeCroock/pracht/pull/551) [`aa469b7`](https://github.com/JoviDeCroock/pracht/commit/aa469b75cc9b461224728132458f485e609ffebe) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Pages with many links start faster when routes use the default hover and focus prefetching.
+
+- [#552](https://github.com/JoviDeCroock/pracht/pull/552) [`5050f08`](https://github.com/JoviDeCroock/pracht/commit/5050f087bccc16202d8775d22e9ab58c7753e710) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Server-rendered pages and route data requests spend less time matching URLs.
+- Updated dependencies []:
+  - @pracht/capabilities@1.1.0
+
 ## 1.0.1
 
 ### Patch Changes

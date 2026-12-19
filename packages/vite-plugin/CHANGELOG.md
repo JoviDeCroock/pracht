@@ -1,5 +1,19 @@
 # @pracht/vite-plugin
 
+## 1.1.0
+
+### Minor Changes
+
+- [#547](https://github.com/JoviDeCroock/pracht/pull/547) [`d316c57`](https://github.com/JoviDeCroock/pracht/commit/d316c57a1f326da686360176e2c5bf45dba98202) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Compare recent document and route-state requests with per-phase timings in the dev server’s `/_pracht` page.
+
+- [#540](https://github.com/JoviDeCroock/pracht/pull/540) [`e06d89a`](https://github.com/JoviDeCroock/pracht/commit/e06d89a483764568ec953dd4b69e991f6dcf981c) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Add service worker support: `pracht build` bundles `src/service-worker.ts`, registers it from every page, and gives it the build's precache lists through `virtual:pracht/service-worker`, with `serveOffline()` from `@pracht/core/service-worker` to make prerendered pages work offline.
+
+### Patch Changes
+
+- [#555](https://github.com/JoviDeCroock/pracht/pull/555) [`3182043`](https://github.com/JoviDeCroock/pracht/commit/31820437ebe0d9133029acdc5de40f9739208955) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Fully hydrated pages ship less JavaScript, especially in apps with many routes.
+- Updated dependencies []:
+  - @pracht/capabilities@1.1.0
+
 ## 1.0.1
 
 ### Patch Changes
