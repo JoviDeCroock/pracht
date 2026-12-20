@@ -157,10 +157,8 @@ Creates the app's i18n instance:
   `Vary: Cookie` / `Accept-Language` when those sources were consulted. A
   path-resolved SSR/SPA response also varies on `Cookie`, because the presence
   of its persistence `Set-Cookie` depends on the incoming cookie; path-only
-  SSG/ISG output does not. Note: a **thrown** `Response`
-  (`throw redirect(...)`) short-circuits past the middleware chain and gets
-  neither the cookie nor `Vary` — `return` redirects from loaders on
-  localized routes instead. SSG/ISG requests cannot persist a visitor-specific
+  SSG/ISG output does not. A loader may return or throw a redirect: both
+  pass back through the middleware and get the same headers. SSG/ISG requests cannot persist a visitor-specific
   cookie in stored output; call `setLocaleCookie(data.locale)` in a hydrated
   localized component so later unprefixed detector routes remember the choice.
 - **`localePath(path, locale)`** — prefix/replace the locale in a path,
@@ -205,7 +203,8 @@ locale accepted by `defineI18n()` remains detectable even when its full tag is
 longer than a common language-region pair.
 
 Note that route matching is exact: `pathPrefix: "/nl"` serves `/nl/...`,
-not `/NL/...`. Keep locale prefixes lowercase in links (use `localePath`).
+not `/NL/...`. Build links with `localePath`, which spells each prefix as the
+locale was registered.
 
 ## Dictionaries
 

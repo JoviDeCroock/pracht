@@ -175,7 +175,7 @@ export const app = defineApp({
 ```
 
 > [!NOTE]
-> Route matching is exact, so locale prefixes are lowercase URLs. Build links with `i18n.localePath()` to keep them canonical. If you set explicit route `id`s, reusing one `localizedRoutes` array needs unique ids per locale.
+> Route matching is exact and case-sensitive, so a link must spell the prefix as its route group does. Build links with `i18n.localePath()`, which uses each locale as registered (`en-US` → `/en-US`). If you set explicit route `id`s, reusing one `localizedRoutes` array needs unique ids per locale.
 
 The detector route redirects to the locale the middleware resolved from the cookie or `Accept-Language`. Visiting `/` with `Accept-Language: fr` lands on `/fr`.
 
@@ -192,7 +192,7 @@ export function Component() {
 }
 ```
 
-Return the redirect rather than throwing it: a thrown `Response` skips the middleware's `Vary` headers, so a shared cache could replay one visitor's redirect to everyone. Keep the detector `ssr`, because its answer depends on headers that prerender requests do not carry.
+Returning or throwing the redirect from the loader works the same: the response passes back through the middleware, which adds the `Vary` headers a shared cache needs. Keep the detector `ssr`, because its answer depends on headers that prerender requests do not carry.
 
 ### Language switcher
 
@@ -269,9 +269,10 @@ function sameOriginPath(value: FormDataEntryValue | null, base: URL, fallback: s
   if (typeof value !== "string" || !value.startsWith("/")) return fallback;
   try {
     const target = new URL(value, base);
-    return target.origin === base.origin
-      ? `${target.pathname}${target.search}${target.hash}`
-      : fallback;
+    // `/.//evil.com` parses to the pathname `//evil.com`, which a browser
+    // follows as a protocol-relative URL to another origin.
+    if (target.origin !== base.origin || target.pathname.startsWith("//")) return fallback;
+    return `${target.pathname}${target.search}${target.hash}`;
   } catch {
     return fallback;
   }
