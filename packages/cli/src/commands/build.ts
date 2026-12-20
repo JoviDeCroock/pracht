@@ -1388,6 +1388,7 @@ async function runBuildSteps(
         islandsEntryJs,
         islandFiles: Array.isArray(serverMod.islandFiles) ? serverMod.islandFiles : [],
         clientDir,
+        base: buildBase,
       });
       // Keep the measurements beside the server manifest, outside the asset root.
       writeFileSync(

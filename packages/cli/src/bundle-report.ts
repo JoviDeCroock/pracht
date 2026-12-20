@@ -114,6 +114,11 @@ export interface CollectBundleReportOptions {
   /** Source files of all island modules, for islands-route attribution. */
   islandFiles?: string[];
   clientDir: string;
+  /**
+   * The deploy base the manifest URLs carry (`/docs/assets/x.js`). Files sit
+   * under `clientDir` without it, so it is stripped before measuring.
+   */
+  base?: string;
 }
 
 /** Strip leading `./` and `/` so module paths share one canonical form. */
@@ -154,6 +159,7 @@ export function collectBundleReport({
   islandsEntryJs = [],
   islandFiles = [],
   clientDir,
+  base = "/",
 }: CollectBundleReportOptions): BundleReport {
   const suffixIndex = buildSuffixIndex(jsManifest);
   const chunkCache = new Map<string, Omit<BundleChunk, "sources">>();
@@ -162,7 +168,8 @@ export function collectBundleReport({
     const cached = chunkCache.get(url);
     if (cached) return cached;
 
-    const filePath = join(clientDir, url.replace(/^\//, ""));
+    const relative = url.startsWith(base) ? url.slice(base.length) : url;
+    const filePath = join(clientDir, relative.replace(/^\//, ""));
     let bytes = 0;
     let gzipBytes = 0;
     if (existsSync(filePath)) {
