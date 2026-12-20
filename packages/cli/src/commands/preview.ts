@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -213,6 +213,26 @@ function printPlatformGuidance(target: "netlify" | "vercel"): void {
   );
 }
 
+const STOP_SIGNALS: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+/**
+ * `kill <pid>` reaches only the preview process, not the server it started:
+ * pass the signal on so the server does not outlive preview and keep the port.
+ * Returns a function that stops forwarding.
+ */
+export function forwardStopSignals(
+  child: ChildProcess,
+  target: NodeJS.EventEmitter = process,
+): () => void {
+  const forward = (signal: NodeJS.Signals) => {
+    if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+  };
+  for (const signal of STOP_SIGNALS) target.on(signal, forward);
+  return () => {
+    for (const signal of STOP_SIGNALS) target.off(signal, forward);
+  };
+}
+
 function spawnPreviewProcess(
   command: string,
   commandArgs: string[],
@@ -224,7 +244,10 @@ function spawnPreviewProcess(
     stdio: "inherit",
   });
 
+  const stopForwarding = forwardStopSignals(child);
+
   child.on("close", (code) => {
+    stopForwarding();
     process.exitCode = code ?? 0;
   });
 
