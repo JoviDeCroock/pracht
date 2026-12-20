@@ -237,6 +237,8 @@ if (command === "run typegen") {
     const readme = await readFile(join(targetDir, "README.md"), "utf-8");
     expect(dockerfile).toContain("FROM node:22-alpine AS base");
     expect(dockerfile).toContain("corepack enable pnpm");
+    // The install stage needs the build-script allowlist (esbuild) above.
+    expect(dockerfile).toContain("COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml* ./");
     expect(dockerfile).toContain("RUN pnpm install");
     expect(dockerfile).toContain("RUN pnpm build");
     expect(dockerfile).toContain('CMD ["node", "dist/server/server.js"]');
@@ -1636,7 +1638,7 @@ if (command === "run typegen") {
       ),
     );
     const packageJson = JSON.parse(await readFile(join(targetDir, "package.json"), "utf-8"));
-    expect(packageJson.devDependencies["preact-render-to-string"]).toBe(
+    expect(packageJson.dependencies["preact-render-to-string"]).toBe(
       core.peerDependencies["preact-render-to-string"],
     );
   });
@@ -1660,7 +1662,10 @@ if (command === "run typegen") {
     // caret range in a new project never installs.
     expect(workspacePreact).toMatch(/^\d+\.\d+\.\d+$/);
     const packageJson = JSON.parse(await readFile(join(targetDir, "package.json"), "utf-8"));
-    expect(packageJson.devDependencies.preact).toBe(`^${workspacePreact}`);
+    // Runtime dependencies: the Node server imports Preact from node_modules,
+    // so the Dockerfile's production prune must keep it.
+    expect(packageJson.dependencies.preact).toBe(`^${workspacePreact}`);
+    expect(packageJson.devDependencies.preact).toBeUndefined();
   });
 
   it("parseArgs handles --no-git flag", () => {
