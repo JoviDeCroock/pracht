@@ -1,12 +1,12 @@
 ---
 name: add-content
-version: 1.0.1
+version: 1.1.1
 description: |
-  Wire `@pracht/content` collections and `@pracht/markdown` routes: source
-  discovery, Markdown/MDX pages, locales, and `llms.txt` or raw-source
-  artifacts.
-  Use for "add a blog", "set up docs", "render markdown pages", "add MDX",
-  "content collections", "my markdown route 404s".
+  Wire `@pracht/content` collections and `@pracht/markdown` route modules:
+  source discovery, Markdown pages, data collections read by loaders, locales,
+  and `llms.txt` or raw-source artifacts.
+  Use for "add a blog", "set up docs", "render markdown pages", "content
+  collections", "my markdown route 404s".
 allowed-tools:
   - Bash
   - Read
@@ -19,72 +19,81 @@ allowed-tools:
 
 # Pracht Add Content Collections
 
-`@pracht/content` is the optional, **server-only** content layer
-(<https://pracht.resynapse.dev/docs/content>). It exists so a content-heavy app has *one* registry
-instead of two readers that drift — route modules reading source through Vite,
-and sitemap/`llms.txt`/search plugins scanning the filesystem again.
-`@pracht/markdown` is the opinionated Markdown route-module compiler on top of
-it (`node_modules/@pracht/markdown/README.md`).
+Docs: <https://pracht.resynapse.dev/docs/content>. Never overwrite an existing
+`vite.config.ts`, `wrangler.jsonc`, or content module: diff, merge, and confirm
+collisions with `AskUserQuestion`.
 
-Nothing here is on by default: adding a collection publishes no source and
-creates no agent surface until you add artifacts or capabilities.
+MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `generate_*`, `doctor`, and `verify` tools to the CLI.
 
 ## Step 1: Pick the shape
 
-Ask with `AskUserQuestion` when it is not obvious from the repo:
+Note `"mode"` from `pracht inspect routes --json`, then ask with
+`AskUserQuestion` when the repo does not make it obvious:
 
-| Situation | Wiring |
-| --------- | ------ |
-| Markdown/MDX files that should *be* pages | `@pracht/markdown` → `defineMarkdownCollection()` |
-| Content that feeds loaders, search, or an API — never a page | `@pracht/content` → `defineCollection()` with `unroutedDocuments: "ignore"` |
-| An app-specific compiler (custom AST, page model, search record) | `defineCollection({ compile, module })` |
+| Situation | Wiring | Compiled value |
+| --- | --- | --- |
+| Markdown files that *are* pages (docs, blog posts) | `defineMarkdownCollection()` from `@pracht/markdown`; scans `.md`, `.markdown` | `{ html, images, head? }`; each file is a route module |
+| Content read by loaders, search, or an API, rendered by your own route | `defineCollection()` from `@pracht/content`; scans `.md`, `.mdx` | the body text, unless you pass `compile` |
+| A custom compiler (MDX with components, own AST, search records) | `defineCollection({ compile, module, extensions })` | whatever `compile` returns |
 
-Also settle: collection root directory, `routeBase`, whether documents are
-localized, and whether relative images appear in the Markdown.
+`@pracht/markdown` compiles with `marked`: JSX and imports in `.mdx` are not
+executed. MDX with components needs the third row and the user's MDX compiler.
+
+Also settle: collection root, `routeBase`, locales, relative images, and
+**publication** (below).
+
+| Publication question | Default | Change it with |
+| --- | --- | --- |
+| Raw source of a Markdown **page** | Served for `Accept: text/markdown`, and SSG pages also get `<path>.md` (`markdownFiles`) | `pracht({ markdownFiles: false })` drops the files; negotiation stays (private source: `defineCollection({ module })` exporting no `markdown`) |
+| Raw source of documents that are not SSG Markdown pages | not published | `rawContentArtifacts()` |
+| `llms.txt` index | none | `llmsTxtArtifacts()` (Step 6) |
+| `llms-full.txt` (every indexed document's body) | emitted by `llmsTxtArtifacts()` | `fullPath: false` |
+
+Pages router: localized Markdown pages are not covered (file paths and
+collection routes disagree on the locale prefix); use the manifest router.
 
 ## Step 2: Install
 
+Use the project's package manager (lockfile):
+
 ```bash
 pnpm add @pracht/content
-pnpm add @pracht/markdown @pracht/image   # Markdown route modules
+pnpm add @pracht/markdown @pracht/image   # Markdown pages only
 pnpm add -D sharp                          # only when documents embed local images
 ```
 
-`sharp` runs at build/dev time only and never ships to a runtime bundle.
-
 ## Step 3: Define the collection outside the vite config
 
-Put the collection in its own module (`content.ts`) so the vite config, build
-plugins, and tests import the same object:
+`content.ts` (keep only the collections Step 1 chose), imported by the vite
+config and tests:
 
 ```ts
-// content.ts
-import { llmsTxtArtifacts, rawContentArtifacts } from "@pracht/content";
+import { defineCollection } from "@pracht/content"; // + llmsTxtArtifacts (Step 6)
 import { defineMarkdownCollection } from "@pracht/markdown";
 
 export const docs = defineMarkdownCollection({
   name: "docs",
-  root: new URL("./src/routes/docs", import.meta.url),
+  root: new URL("./src/routes/docs", import.meta.url), // pages: ./src/pages/docs
   routeBase: "/docs",
   // locales: { default: "en", supported: ["en", "fr"] },
   // images: { placeholder: "blur" },      // default "empty" — keeps CSP unchanged
   // snapshot: { raw: false },             // drop a representation you never read
-  artifacts: [
-    rawContentArtifacts({ path: (document) => `${document.path}.md` }),
-    llmsTxtArtifacts({
-      title: "Product docs",
-      origin: "https://example.com",
-      sections: [{ heading: "Docs", match: "/docs" }],
-    }),
-  ],
+  // artifacts: [llmsTxtArtifacts({       // only if Step 1 chose an index (Step 6)
+  //   title: "Product docs", origin: "<deployed origin>", fullPath: false,
+  //   sections: [{ heading: "Docs", match: "/docs" }],
+  // })],
+});
+
+export const notes = defineCollection({ // data collection
+  name: "notes",
+  root: new URL("./content/notes", import.meta.url), // never under src/pages/
+  routeBase: "/notes",                                // = the Step 5 route prefix
 });
 ```
 
-Without `sources`, the registry scans `root` recursively for `.md`/`.mdx`;
-`index` files collapse to their directory. Pass explicit
-`{ id, path, source, locale }` entries when routes must not be inferred.
-Duplicate ids, routes, sources, or artifact paths throw at definition time
-rather than letting file order pick a winner.
+Without `sources`, `root` is scanned recursively and `index` files collapse to
+their directory; pass `{ id, path, source, locale }` entries to set routes
+explicitly.
 
 ## Step 4: Register the plugins (order matters)
 
@@ -94,159 +103,134 @@ import { prachtContent } from "@pracht/content/vite";
 import { prachtImage } from "@pracht/image/vite";
 import { pracht } from "@pracht/vite-plugin";
 import { defineConfig } from "vite";
-import { docs } from "./content";
+import { docs, notes } from "./content";
 
 export default defineConfig({
   plugins: [
-    prachtContent({ collections: [docs] }), // one call, every collection
-    prachtImage(),                          // relative Markdown images
+    prachtContent({ collections: [docs, notes] }), // every collection, one call
+    prachtImage(),                          // Markdown pages with relative images
     pracht(),
   ],
 });
 ```
 
-Register **all** collections through a single `prachtContent()` call — the
-plugin owns one internal build manifest and rejects a second registration.
+`unroutedDocuments` here applies to every collection: `"warn"` (default),
+`"error"` for a docs site, `"ignore"` when all are data collections.
 
-## Step 5: Point routes at the documents
+## Step 5: Routes
 
-Markdown modules are ordinary route modules (they export `Component`, `head()`,
-and the raw `markdown` string for `Accept: text/markdown` negotiation):
+**Markdown pages, manifest** — one `route()` per document; they export
+`Component`, `head()`, and `markdown`:
 
 ```ts
-route("/docs/routing", () => import("./routes/docs/routing.md"), {
-  id: "routing",
-  render: "ssg",
-});
+route("/docs/routing", "./routes/docs/routing.md", { render: "ssg" }),
 ```
 
-Sources and routes are still two readers, so `pracht build` reconciles them and
-names every document (and generated locale alias) that no route serves — a
-document without a route still reaches `llms.txt` and `rawContentArtifacts()`
-while the page answers 404. The default policy is `"warn"`:
+**Markdown pages, pages router** — put the files under `src/pages/` with the
+collection `root` pointing there; the router discovers `.md` and `.mdx`, so keep
+other `.mdx` out of `src/pages/`. Do not write `src/routes.ts`. Pages render
+`ssr` by default: set `pracht({ pagesDefaultRender: "ssg" })` for a static docs
+site.
 
-```ts
-prachtContent({ collections: [docs], unroutedDocuments: "error" });
-```
+**Data collection** — one dynamic route reads the snapshot (Step 7). Manifest:
+`route("/notes/:slug", "./routes/note.tsx", { render: "ssg" })`. Pages:
+`src/pages/notes/[slug].tsx` with `export const RENDER_MODE = "ssg";`. The
+sample serves single-segment, unlocalized notes; nested or translated notes
+need a catch-all route.
 
-Use `"error"` for a docs site, `"ignore"` for a data-only collection. On a
-static export a dynamic SSG route only covers the concrete paths
-`getStaticPaths()` returns, and a dynamic SPA route only covers deep links when
-`staticAdapter({ fallback })` emits one. `pracht verify` cannot do this check —
-it reads the vite config as text — so run a build before believing the routing
-is complete.
+`pracht build` (not `verify`) names every document no route serves; such a
+document still reaches `llms.txt` while its page 404s. A dynamic SSG route
+covers only the paths `getStaticPaths()` returns.
 
-## Step 6: Read the collection at request time
+## Step 6: `llms.txt` artifacts
 
-Loaders, middleware, API routes, and capabilities must import the **generated
-snapshot**, not the filesystem-backed authoring object:
+`llmsTxtArtifacts()` (collection-driven) and the core `pracht({ llmsTxt })`
+option (app-graph driven) both default to `/llms.txt`; enabling both fails the
+build. Pick one, or give the collection a distinct `summaryPath`.
 
-```ts
+- `` link: (document) => `${document.path}.md` `` points entries at Markdown
+  only when those URLs exist (`markdownFiles`, or `rawContentArtifacts({ path })`
+  returning the same URL).
+- `fullPath: "/llms-guides.txt"` on a section emits a file of just its pages;
+  `sort` orders entries.
+- A string `match: "/docs"` compares the locale-neutral route, so it indexes
+  **every** locale. For one locale pass a function:
+  `match: (d) => d.locale === "en" && d.path.startsWith("/docs")`.
+- Artifact paths must not overlap other files or routes; the build names the
+  collision.
+
+## Step 7: Read the collection at request time
+
+Loaders, middleware, API routes, and capabilities import the **generated
+snapshot**, never `content.ts`. `src/routes/note.tsx` for `notes`:
+
+```tsx
 import { contentLoader } from "@pracht/content/runtime";
-import docs from "virtual:pracht/content/docs";
+import type { RouteComponentProps } from "@pracht/core";
+import notes from "virtual:pracht/content/notes";
 
-export const loader = contentLoader(docs, {
-  select: (document) => ({ html: document.compiled, title: document.frontmatter.title }),
+export async function getStaticPaths() {
+  return (await notes.all()).map((d) => ({ slug: d.path.split("/").pop()! }));
+}
+
+export const loader = contentLoader(notes, {
+  select: (d) => ({ title: String(d.frontmatter.title ?? ""), body: d.compiled as string }),
 });
+
+export function Component({ data }: RouteComponentProps<typeof loader>) {
+  return <article><h1>{data.title}</h1><pre>{data.body}</pre></article>; // raw text; pass `compile` for HTML
+}
 ```
 
-- The virtual module is **server-only**; a retained client import fails the
-  build instead of shipping source, frontmatter, and compiled values to the
-  browser.
-- Every accessor is async: each document's `raw`/`body`/`compiled` lives in its
-  own deferred chunk, so the first content-backed request does not parse the
-  whole collection. `iterate()` streams one document at a time; `all()` loads
-  everything.
-- `contentLoader()` uses the matched, base-free `pathname`, and answers
-  unmatchable pathnames (`/docs/%2e%2e`) with its not-found path instead of
-  failing the request.
-- `markdownRepresentation(document, "raw" | "body")` produces the server-only
-  `markdown` export for content negotiation — it throws when `snapshot` dropped
-  the field you selected.
-- Frontmatter and compiled values must be JSON-serializable; the build names
-  the offending value path otherwise.
+- For a Markdown collection, `compiled` is `{ html, images }`: select
+  `(d.compiled as CompiledMarkdown).html` (type from `@pracht/markdown`), and
+  only for documents without local images; image markers are resolved only in
+  the generated route module.
+- `contentLoader()` matches the base-free `pathname` and throws a `404` for an
+  unknown document. Every accessor is async.
+- The virtual module is server-only: a client import fails the build.
+  Frontmatter and compiled values must be JSON-serializable.
 
-Add types once: `"types": ["@pracht/markdown/client", "@pracht/content/virtual"]`
-in tsconfig (or triple-slash references in any `.d.ts`).
-
-## Step 7: Artifacts and the two llms.txt files
-
-`llmsTxtArtifacts()` (collection-driven, curated, can emit an `llms-full.txt`)
-is **not** the same as the core `llmsTxt` plugin option (app-graph driven,
-<https://pracht.resynapse.dev/docs/agents#llmstxt>). Both default to `/llms.txt`, and enabling both fails the
-build rather than silently overwriting — pick one, or give the collection a
-distinct `summaryPath`. A third, unrelated file is `pracht llms`, which prints
-the *authoring guide* for coding agents; `pracht llms --write` drops it in the
-app root, which is exactly the confusing filename collision to avoid in an app
-that publishes its own index.
-
-For agents, link entries to Markdown and split the full text by section:
-`` link: (document) => `${document.path}.md` `` (only when those URLs exist,
-e.g. via `rawContentArtifacts()`), and `fullPath: "/llms-guides.txt"` on a
-section to emit a file with just its pages (with `origin` set, each page gets
-a `Source:` line with its page URL; `sort` orders a section's entries). Section files and
-`/llms-full.txt` are listed under a trailing `## Optional` heading; a section
-that matches nothing emits no file. Duplicate or file/directory-colliding
-artifact paths throw when the helper is defined.
-
-Localization trap: a string `section.match` is compared against the
-**locale-neutral** route, so `match: "/docs"` indexes only the default locale
-while `rawContentArtifacts()` publishes every translation. Pass a `match`
-function to index one locale deliberately.
-
-Artifact paths are preflighted: canonical ASCII segments only, no overlap with
-`publicDir`, bundle output, prerendered pages, request-time page/API paths,
-concrete ISG paths, the `/_pracht` namespace, or Netlify's `/_headers` and
-`/_redirects`.
+Append to the existing tsconfig `types` (keep what is there):
+`"@pracht/content/virtual"`, plus `"@pracht/markdown/client"` for Markdown
+pages.
 
 ## Step 8: Deployment notes
 
-- **Cloudflare** — deferred content chunks require `"no_bundle": true` and an
-  `ESModule` rule covering `"**/*.js"`. The `dist/server/wrangler.json` that
-  `pracht build` generates has both; a `wrangler.jsonc` that sets its own
-  `main` needs them too, and `pracht verify` warns when either is missing.
-- **Content type headers** — explicit artifact `contentType` values flow into
-  the production headers manifest and are applied by the Node, Cloudflare,
-  Netlify, and Vercel adapters.
-- **Bundle cost** — payload chunks carry roughly two to three times the source
-  bytes. `snapshot: { raw: false }` or `{ body: false }` drops a representation
-  the app never reads; `compiled` and frontmatter cannot be dropped.
+- **Cloudflare** — deferred content chunks need `"no_bundle": true` and an
+  `ESModule` rule for `"**/*.js"`. The generated `dist/server/wrangler.json` has
+  both; a `wrangler.jsonc` with its own `main` must add them (`pracht verify`
+  warns).
+- **Agent tools** — `createContentPageCapability()` and
+  `createContentSearchCapability()` from `@pracht/content/capabilities` return
+  `input`/`output`/`run`; spread them into a literal `defineCapability({ … })`
+  and follow `/add-capabilities`. Both need `body` in the snapshot.
 
-## Step 9: Optional agent surface
-
-`@pracht/content/capabilities` exports `createContentPageCapability()` and
-`createContentSearchCapability()`, which return `input`/`output`/`run` fields.
-Keep the literal `defineCapability({ ... })` in the app so `pracht verify` can
-audit exposure and policy statically — see `/add-capabilities`. Both helpers
-read `document.body` and refuse a body-free snapshot when constructed.
-
-## Step 10: Verify
+## Step 9: Verify
 
 ```bash
+pracht typegen
+pnpm typecheck
+pracht inspect routes --json | grep -E '"/(docs|notes)/'   # routes exist
 pracht build          # reconciliation warnings + artifact preflight
 pracht verify --json
-pracht typegen        # after route ids or paths change
 ```
 
-Then load a content route in `pracht dev`, edit a source file, and confirm the
-watcher invalidates it (collection roots outside Vite's project root are added
-to the watcher explicitly).
+Then, with `pracht preview` running (Netlify/Vercel: `netlify dev` / `vercel
+dev`):
 
-## Rules
+| Check | Expect |
+| --- | --- |
+| `curl -s localhost:3000/docs/routing \| grep '<h1'` | the document heading |
+| `curl -s localhost:3000/notes/<a note's file stem>` | `200` with its title |
+| `curl -s -H 'Accept: text/markdown' localhost:3000/docs/routing` | the raw Markdown (serverful adapters only) |
+| `ls dist/client/llms.txt dist/client/docs/routing.md` and `llms-full.txt` beside them | each present exactly when Step 1 chose to publish it |
+| `curl -s localhost:3000/fr/docs/routing` | the translation (localized collections) |
 
-1. **Compiled Markdown is executed as HTML, unsanitized.** The generated route
-   module renders through `dangerouslySetInnerHTML`. Only compile
-   repo-authored, reviewed content; sanitize in `parse` or `render` (e.g.
-   `sanitize-html`) before compiling anything from a CMS, a database, or a
-   user.
-2. Never import a capability-facing or loader-facing collection from client
-   code — import `virtual:pracht/content/<name>` inside server code only.
-3. One `prachtContent()` call, with every collection in it.
-4. Do not enable the core `llmsTxt` option and a collection `/llms.txt`
-   artifact at the same time.
-5. Adding a collection must not publish raw source implicitly — add
-   `rawContentArtifacts()` only when publishing sources is intended.
-6. Never overwrite an existing `vite.config.ts`, `wrangler.jsonc`, or content
-   module — diff first and confirm collisions with `AskUserQuestion`.
+## Rule
+
+**Compiled Markdown renders as unsanitized HTML** via `dangerouslySetInnerHTML`.
+Compile only repo-authored content; sanitize in `parse` or `render` (e.g.
+`sanitize-html`) for CMS, database, or user input.
 
 $ARGUMENTS

@@ -1,6 +1,6 @@
 ---
 name: audit-bundles
-version: 1.3.1
+version: 1.4.1
 description: |
   Analyze a pracht production build for client bytes per route, heavy vendor
   chunks, and large dependencies, and recommend code-splitting and prefetch
@@ -16,226 +16,191 @@ allowed-tools:
 
 # Pracht Audit Bundles
 
-pracht performs route-level code splitting via the Vite plugin and emits a
-manifest. This skill reads that manifest, sizes each route's client payload,
-and surfaces the worst offenders.
+`pracht build` measures each route's client payload; this skill attributes
+the bytes and ranks the fixes.
 
-## Step 1: Build with analysis
+Prerequisites: a vite config that registers the pracht plugin. Run `pracht`
+through the project's package manager (`npx pracht …`, `pnpm exec pracht …`).
+The audit rebuilds `dist/` (and `.vercel/output` on Vercel); say so before
+starting. Never reuse a stale `dist/`.
+
+## Step 1: Build with the analyze report
 
 MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `doctor`, and `verify` tools to the CLI.
-`pracht inspect build` needs a prior `pracht build`.
 
 ```bash
-pracht build --analyze --json
+pracht build --json > "${TMPDIR:-/tmp}/pracht-analyze.json"
+pracht inspect build --json > "${TMPDIR:-/tmp}/pracht-build.json"
+cat dist/server/routing.json
 ```
 
-This is the native per-route payload report: for every route (pattern + render
-mode) it emits the transitive client JS chunks with raw and gzip sizes
-(`routes[].chunks`), route-specific and total sums (`routeGzipBytes`,
-`totalGzipBytes`), and the shared entry chunks broken out (`shared`), sorted by
-total gzip descending. A stale `dist/` produces misleading numbers — rebuild,
-don't reuse.
+`build --json` writes the analyze report to stdout (build logs go to stderr):
 
-Start with each chunk’s `sources` list. For shared chunks, check
-`routes[].sharedImports` for additional origins specific to that page. Follow the named route, shell or island
-imports to locate the dependency. Count a URL once even if several roots
-include it. For older reports without attribution, use the manifest below.
+| Field | Meaning |
+| ----- | ------- |
+| `shared.chunks[]`, `shared.gzipBytes` | client-entry chunks every full-hydration route loads |
+| `routes[].chunks[]` | route- and shell-specific chunks: `url`, `bytes`, `gzipBytes`, `sources` |
+| `chunks[].sources[]` | the roots whose static import closure includes the chunk: `{ kind: "route" \| "shell" \| "island" \| "bootstrap" \| "client", file }` |
+| `routes[].sharedImports[]` | shared chunks this route's own roots also import (sizes live in `shared`) |
+| `routes[].routeGzipBytes`, `totalGzipBytes` | route-specific and total; routes sorted by total, descending |
+| `routes[].hydration` | omitted means `"full"` |
+| `budgets` | present when `pracht({ budgets })` is set: `{ ok, results[], unmatched[] }`; each result has `path`, `ok`, `gzipBytes`, `limitBytes` |
 
-Exit-code footgun: when configured budgets fail, `pracht build --analyze
---json` sets a nonzero exit code while still printing valid JSON on stdout.
-Do not treat exit 1 as "no output" — parse stdout anyway, or run with
-`--no-budget-fail` to keep the exit code clean.
+Exceeded budgets set exit code 1 while the report is still complete — read
+it anyway, or pass `--no-budget-fail`.
 
-For a human-readable table, use `pracht build --analyze` instead.
-
-## Step 2: Pull supporting metadata
+**Every chunk reports `gzipBytes: 0`:** an older `@pracht/cli` measured
+nothing under a sub-path `base` (in `routing.json`), and its budgets all
+passed. Upgrade, or remeasure the saved report in place before ranking, then
+check totals against `pracht({ budgets })` by hand:
 
 ```bash
-pracht inspect build --json
+node -e '
+const fs=require("fs"),z=require("zlib"),f=process.argv[1];
+const base=JSON.parse(fs.readFileSync("dist/server/routing.json","utf8")).base;
+const r=JSON.parse(fs.readFileSync(f,"utf8"));
+const sum=cs=>cs.reduce((n,c)=>n+(c.gzipBytes=z.gzipSync(fs.readFileSync("dist/client/"+c.url.slice(base.length))).length),0);
+r.shared.gzipBytes=sum(r.shared.chunks);
+for(const x of r.routes){x.routeGzipBytes=sum(x.chunks);x.totalGzipBytes=x.routeGzipBytes+((x.hydration??"full")==="full"?r.shared.gzipBytes:0);}
+r.routes.sort((a,b)=>b.totalGzipBytes-a.totalGzipBytes);
+fs.writeFileSync(f,JSON.stringify(r));' "${TMPDIR:-/tmp}/pracht-analyze.json"
 ```
 
-Captures the resolved adapter, client entry URL, and CSS/JS manifest. Cross
-reference with `dist/server/.vite/client-manifest.json` for chunk metadata
-(file, imports, dynamicImports, css, isEntry) — needed for vendor fan-in
-analysis (Step 4) and CSS sizing, which the analyze report does not cover.
+## Step 2: Size CSS
 
-Size CSS from the `cssManifest` this command reports, never from
-`dist/server/.vite/client-manifest.json`. A `hydration: "none"` or `"islands"` route is
-absent from the client manifest by construction, so reading it directly reports
-no CSS for a page whose document links a stylesheet — under-reporting exactly
-the routes pracht recommends. `inspect` merges `dist/server/css-manifest.json`,
-the build's own record, over the client manifest; an older build without that
-file is client-only, and the CSS column should say so rather than read as zero.
+Size CSS from `build.cssManifest` in the `inspect build` output — it
+merges `dist/server/css-manifest.json`, so `hydration: "none"`/`"islands"`
+routes keep their stylesheets. Never size CSS from
+`dist/server/.vite/client-manifest.json`, which omits those routes. Keys are
+module files: match each route's `file`, `shellFile` (from `inspect routes`),
+and rendered islands by path suffix, and sum the union of their URLs once:
 
-## Step 3: Interpret per-route payload
+```bash
+node -e '
+const fs=require("fs"),z=require("zlib");
+const base=JSON.parse(fs.readFileSync("dist/server/routing.json","utf8")).base;
+const css=JSON.parse(fs.readFileSync(process.argv[1],"utf8")).build.cssManifest;
+for(const [k,urls] of Object.entries(css)) console.log(k, urls.map(u=>u+" "+z.gzipSync(fs.readFileSync("dist/client/"+u.slice(base.length))).length).join(", "));' "${TMPDIR:-/tmp}/pracht-build.json"
+```
 
-From the Step 1 JSON, report:
+## Step 3: Per-route payload
 
 | Route | Hydration | Route JS (gz) | Shared (gz) | Total (gz) | CSS (gz) | LCP-class? |
 | ----- | --------- | ------------- | ----------- | ---------- | -------- | ---------- |
 
-`gz` = gzip size, taken directly from `routeGzipBytes` / `shared.gzipBytes` /
-`totalGzipBytes`. Size CSS chunks (from `cssManifest`) with `zlib.gzipSync`.
+| `hydration` | What the total means |
+| ----------- | -------------------- |
+| `"full"` | route + shell chunks + `shared` — the real cost |
+| `"islands"` | islands bootstrap + **every** island chunk in the app — an upper bound; label it so |
+| `"none"` | `0` — never flag for JS |
 
-Account for the per-route `hydration` field the analyze JSON emits (omitted
-means `"full"`) before judging sizes:
+The report covers only route, shell, island, and entry chunks. For one built
+document per hydration mode (`dist/client/<path>/index.html`; for an SSR-only
+mode `curl` a running `pracht preview` on Node, Cloudflare, or static, else
+mark it `unverified`), list any other `<script src>` (server-island swap
+script, service-worker registration) as an extra line item.
 
-- `hydration: "none"` routes ship **0 bytes** of JS — the report already
-  zeroes them out. Never flag them.
-- `hydration: "islands"` routes never load the shared client entry; their
-  total is the islands bootstrap plus **every** island chunk in the app — an
-  upper bound, since which islands a page actually uses is only known at
-  render time. Treat their totals as pessimistic.
-- Only `"full"` routes pay route JS + shared entry.
+`LCP-class?` is `yes` above 200 KB gz total, after the hydration adjustment.
+Lead with `budgets` failures; with no budgets configured, suggest
+`pracht({ budgets: { "*": "<current max + 10%>" } })` (see
+<https://pracht.resynapse.dev/docs/reference/config>).
 
-`LCP-class?` is `yes` when total gz exceeds 200 KB — that's the order of
-magnitude where mid-tier mobile starts losing LCP budget. Apply the threshold
-after the hydration adjustment above.
+## Step 4: Chunk attribution
 
-If the app declares `budgets` in the pracht plugin config, the Step 1 JSON also
-contains a `budgets` section with per-route pass/fail — lead the report with any
-failures. If no budgets are configured, suggest adding them (see
-<https://pracht.resynapse.dev/docs/reference/config>), starting from the current sizes plus ~10% headroom.
+For each chunk over 20 KB gz:
 
-## Step 4: Vendor chunk health
+1. **Fan-in** — count distinct routes whose `chunks` or `sharedImports`
+   contain its `url`; a chunk in `shared.chunks` loads on every full route.
+   Count a URL once per route. An `islands` route lists every island chunk,
+   so its fan-in is an upper bound.
+2. **Roots** — its `sources` name the route, shell, or island files that pull
+   it in. Distinguish a static import (it is in the closure) from a dynamic
+   `import()` in that root, which the report never counts.
+3. **Packages** — if the build emits `.js.map` files beside the chunks
+   (`build.sourcemap` on), list the `node_modules/<pkg>` entries of the map's
+   `sources`. Otherwise grep the root files and their local imports for bare
+   specifiers (`rg -n "from ['\"][^./]" <root files>`) and mark attribution
+   `inferred`. Never grep minified chunks for package names.
 
-Identify chunks under `node_modules/`. For each:
-- Size (raw and gz).
-- Number of route chunks that import it (fan-in).
+| Finding | Severity |
+| ------- | -------- |
+| Budget failure | `error` |
+| Chunk > 100 KB gz in `shared` or fan-in = every route, not Preact | `warn` — review (date, validation, icon, chart libraries) |
+| Chunk fan-in = 1 route and > 50 KB gz | `warn` — split candidate |
+| `islands` route above threshold | `info` — upper bound, verify per page |
 
-A vendor chunk imported by every route is the framework runtime — expected.
-A vendor chunk imported by ONE route is a code-splitting opportunity (move
-the import inside that route's component or lazy-load it).
+For a split candidate, recommend in order: a smaller or tree-shakeable
+alternative; `import()` inside the event handler that needs it; `lazy()` from
+`@pracht/core` for a component below the fold. Only recommend deferral when
+the dependency is not needed for first render.
 
-A vendor chunk over 100 KB gz that is imported by every route is worth a
-manual review — common offenders: date libraries, validation libraries,
-icon sets, charting libraries.
+## Step 5: Prefetch strategy
 
-## Step 5: Heavy dependencies in route components
+`pracht inspect routes --json` reports `prefetch` per route (`null` = default
+`"intent"`).
 
-For each route chunk over 50 KB gz, run `pracht inspect build --json` plus
-`du`-style analysis on the chunk contents:
+| Strategy | Use for |
+| -------- | ------- |
+| `"intent"` (default; `"hover"` is an alias) | most routes |
+| `"viewport"` | the few primary-nav destinations |
+| `"none"` | large, rarely visited routes (admin, settings) |
+| `<Link prefetch="render">` (link only) | the one obvious next page |
 
-- Grep the chunk source for known heavy module headers (`moment`, `lodash`,
-  `chart.js`, `three`, `@stripe/stripe-js`, etc.).
-- For each, recommend: (a) tree-shakeable alternative, (b) dynamic import
-  inside an event handler, (c) lazy-load via `lazy()` from `@pracht/core`.
+`<Link prefetch>` overrides the route's strategy for one anchor. Each
+viewport prefetch runs a loader, so flag `"viewport"` on a large route linked
+from every footer.
 
-## Step 6: Prefetch strategy
-
-`pracht inspect routes --json` exposes `prefetch` per route on a current
-`@pracht/cli`. If your CLI version predates the field (it's absent from the
-JSON), fall back to grepping the route manifest source for `prefetch:`.
-Route-level strategies are `"none"`, `"hover"`, `"intent"`, `"viewport"`
-(`"render"` exists only as a per-link override — see below). Recommend:
-
-- `"viewport"` for primary-nav links.
-- `"hover"` for content links inside long pages.
-- `"intent"` (default) is fine if you're not sure.
-- `"none"` for routes that are large and rarely visited (admin, settings) so
-  hover doesn't preload them.
-
-Cost model for `"viewport"`: the IntersectionObserver fires once per anchor —
-it unobserves the anchor after the first prefetch, and prefetched route state
-is cached for 30 seconds — so a link in a marketing footer costs at most one
-prefetch per anchor per page view, not one per scroll. Viewport and render
-prefetches run three at a time, drop links that left the page, and are skipped
-on Save-Data or 2G connections. It's still wasteful
-for a 300 KB route that footer visitors rarely click; prefer `"none"` or
-`"hover"` there. Also note the per-link escape hatch: `<Link prefetch="...">`
-overrides the route-level strategy for a single anchor (and accepts the extra
-`"render"` value — prefetch as soon as the link renders, the most eager
-option), so a route can stay on `"intent"` while its primary-nav link opts
-into `"viewport"` or `"render"`.
-
-If every route ends up on `"none"`, do not stop there — the prefetch listeners
-still ship, in a chunk the router lazily imports on every page. Recommend
-`pracht({ client: { prefetch: false } })` instead, which compiles the whole
-mechanism out (~2.6 KB gzip and one fewer request). Confirm nothing relies on
-prefetching first: the router silently stops honouring `route({ prefetch })` and
-`<Link prefetch>`, and the imperative `prefetch()` export becomes a no-op. See
+If every route is `"none"`, recommend `pracht({ client: { prefetch: false } })`
+instead: it compiles prefetching out (about 1.6 KB gzip and one request).
+Confirm nothing relies on it first — `route({ prefetch })` and `<Link
+prefetch>` are then ignored and `prefetch()` is a no-op. See
 <https://pracht.resynapse.dev/docs/prefetching#shipping-less-javascript>.
 
-## Step 6b: Chunk-group composition
+## Step 6: Chunk-group configuration
 
-App-level chunking and pracht's vendor chunk coexist — recommend it freely.
-pracht reads `build.rollupOptions.output` and contributes its Preact group in
-whichever form the app used, so adding a group (to merge the long tail of small
-initial chunks, say) does not cost the framework chunk:
+pracht appends one group (Preact → `vendor` chunk) to the app's
+`build.rollupOptions.output` chunking, in whatever form the app uses. Check
+the app's config:
+
+| Config | Effect | Report |
+| ------ | ------ | ------ |
+| `output` is an array | pracht adds no vendor group (build warns) | `warn` — add `frameworkChunkGroups()` from `@pracht/vite-plugin` to each output's `codeSplitting.groups` |
+| `codeSplitting: false` | no splitting at all | `warn` — every route ships one bundle |
+| `codeSplitting` plus `advancedChunks` or `manualChunks` | only `codeSplitting` runs | `warn` — dead config |
+| app group whose `test` matches `node_modules` | at equal priority it is declared first and absorbs Preact | `info` — give it a `test` excluding `preact`, or set `pracht({ vendorChunk: false })` and place `frameworkChunkGroups()` first |
+
+To merge the long tail of small initial chunks, suggest:
 
 ```ts
 // vite.config.ts
 build: {
   rollupOptions: {
     output: {
-      codeSplitting: { groups: [{ name: "app", tags: ["$initial"], minSize: 20_000 }] },
+      codeSplitting: { groups: [{ name: "app", test: /^(?!.*node_modules[\\/]preact)/, tags: ["$initial"], minSize: 20_000 }] },
     },
   },
 }
 ```
 
-Two things to check when an app already configures chunking:
+Any grouping change must be verified: rebuild and diff the `<link
+rel="stylesheet">` tags in `dist/client/**/index.html` against the previous
+build — a broad group can drop or add per-route stylesheet links.
 
-- **Mixed forms.** Rolldown lets `codeSplitting` silence both `advancedChunks`
-  and `manualChunks`. An app that sets more than one is running only
-  `codeSplitting`; report the dead config as `warn`.
-- **A group that swallows Preact.** Precedence is higher `priority` first, then
-  declaration order, with pracht's group last — so an app group matching
-  `node_modules` at equal priority absorbs the framework runtime. If a separate,
-  long-cached framework chunk was the intent, recommend a `priority` bump or a
-  `test` that excludes Preact.
-
-Verify any grouping change against the prerendered HTML, not just the numbers:
-a group broad enough to reshuffle entry chunks can drop the stylesheet links
-pracht injects per route. Compare `<link rel="stylesheet">` tags in
-`dist/client/**/index.html` before and after.
-
-`pracht({ vendorChunk: false })` makes pracht contribute nothing, for an app
-that wants Preact inside its own chunks or places `frameworkChunkGroups()`
-itself.
-
-pracht contributes one group to the **server** build too: each island becomes
-its own chunk, so a route that does not fully hydrate can resolve its CSS from
-that build without inheriting the server entry's merged stylesheet. An app that
-configures SSR chunking composes with it the same way the client side does; a
-group that pulls islands back into the entry shows up as extra `<link
-rel="stylesheet">` tags on static pages, and the build warns.
-
-`build.cssCodeSplit: false` is rejected outright — there is no `index.html` to
-link the single stylesheet it produces, so every page would ship without one.
-
-When a route's CSS is small and the site is entered cold — a static export, a
-content site arriving from search — the stylesheet link is often the only
-render-blocking request left on a page that ships no JavaScript. Report
-`pracht({ inlineCss: true })` as a suggestion there, with the cost: the same
-bytes in every document and no shared stylesheet cache. An app whose visitors
-move between pages should keep the link.
+When a route ships no JS and its CSS is small on a cold-entry site (static
+export, search landing pages), suggest `pracht({ inlineCss: true })` as `info`,
+noting the cost: the same bytes in every document and no shared stylesheet
+cache.
 
 ## Step 7: Report
 
-Three sections:
+1. **Top 10 routes by total gz** — the Step 3 table.
+2. **Top 10 chunks by gz** — fan-in, roots, packages (`measured` or
+   `inferred`).
+3. **Suggestions** — ordered by KB saved × routes affected, each with a
+   before/after estimate: "Lazy-load `chart.js` in `Chart`: −180 KB gz off
+   `/dashboard/analytics`." The saving is `unknown` when attribution is
+   `inferred` or the chunk mixes packages.
 
-1. **Top 10 routes by total client payload** — sorted desc.
-2. **Top 10 vendor chunks by size** — with fan-in.
-3. **Suggestions** — ordered by impact (KB saved × routes affected).
-
-Tag every finding with a primary severity — `error` (budget failure), `warn`
-(LCP-class route, single-route vendor chunk), `info` (tuning opportunity) —
-and keep the size numbers as supporting detail.
-
-Include before/after estimates for each suggestion: "Lazy-load `chart.js`
-inside `Component`: -180 KB gz off `/dashboard/analytics`."
-
-## Rules
-
-1. Always run `pracht build --analyze --json` first. A stale build is a source
-   of bad advice.
-2. Use the Vite manifest as the source of truth — chunk names rotate per
-   build.
-3. Report gzip size, not raw — the wire size is what users pay.
-4. Distinguish "shared" code (entry + framework) from "route-specific" code
-   when reporting; users can only optimize the latter.
-5. Do not auto-edit. Bundle changes have render-blocking implications;
-   surface and let the user choose.
+Do not edit code or config; surface the change and let the user choose.
 
 $ARGUMENTS

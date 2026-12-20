@@ -1,6 +1,6 @@
 ---
 name: add-openapi
-version: 1.0.1
+version: 1.1.2
 description: |
   Wire `@pracht/openapi`: generate an OpenAPI 3.1 document from API routes, add
   response contracts, serve a Scalar or Swagger UI, and gate completeness in CI.
@@ -18,78 +18,112 @@ allowed-tools:
 
 # Pracht Add OpenAPI
 
-`@pracht/openapi` is an opt-in companion package (<https://pracht.resynapse.dev/docs/openapi>). Ordinary
-`defineApi()` routes keep their authoring, runtime behavior, and `apiFetch()`
-type inference — the package only reads the resolved server graph and owns its
-own descriptor.
-
-## Step 1: Inventory the API first
+`@pracht/openapi` (<https://pracht.resynapse.dev/docs/openapi>) reads the
+resolved API graph; `defineApi()` and runtime behavior do not change.
 
 MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `doctor`, and `verify` tools to the CLI.
 
-```bash
-pracht inspect api --json   # endpoint paths, methods, hasDefaultHandler
-```
-
-Note two things before generating anything:
-
-- **Default-export handlers** are not expanded — their supported methods cannot
-  be inferred honestly. Split them into named method exports if they belong in
-  the document.
-- **Catch-all paths** become a single `{path}` parameter and emit a warning
-  about slash encoding.
-
-Ask the user whether the document should be public, and whether they want a
-reference UI at all (`ui: false` is the default).
-
-## Step 2: Install and register the plugin
+## Step 1: Inventory and decide
 
 ```bash
-pnpm add @pracht/openapi
+pracht inspect api --json   # path, methods, hasDefaultHandler per route (src/api/ on both routers)
+grep -rn "@pracht/openapi\|openapi" vite.config.ts public src/api 2>/dev/null
 ```
+
+Stop if the adapter is `staticAdapter()`: there are no API routes to call.
+If `prachtOpenApi` is already registered, edit that call (Public) or remove it
+(Private).
+
+Note per route what will not document cleanly:
+
+| Finding | Effect | Fix before enabling `failOnWarnings` |
+| --- | --- | --- |
+| `hasDefaultHandler: true` | Left out, `default_handler_omitted` warning | Split into named method exports, or accept the warning |
+| Catch-all path (`*` in the inspected `path`) | One `{path}` param, `catch_all_path` warning (always, even when documented) | Leave `failOnWarnings` off, or keep catch-alls out of the API |
+| Schema without `~standard.jsonSchema` (Zod 3, hand-rolled) | No request schema, `schema_conversion_unavailable` | Use a Standard JSON Schema library (Zod 4, Valibot, ArkType); response `body` may also be a raw JSON Schema object |
+| Handler reads form or multipart posts | Request body still documented as `application/json` only | Say so in the operation `description` |
+
+Then ask with `AskUserQuestion`:
+
+| Question | Answer → branch |
+| --- | --- |
+| Who may read the document? | Anyone → **Public** (Step 2). Signed-in users only → **Private** (Step 3) |
+| Reference UI? | No (default `ui: false`) / Scalar / Swagger |
+
+Both branches: `pnpm add @pracht/openapi` (match the project's lockfile).
+
+## Step 2: Public — register the plugin
+
+Add it after `pracht()` in the existing `vite.config.ts` (diff, never
+overwrite):
 
 ```ts
-// vite.config.ts — the companion plugin goes after pracht()
 import { prachtOpenApi } from "@pracht/openapi/vite";
-import { pracht } from "@pracht/vite-plugin";
-import { defineConfig } from "vite";
 
-export default defineConfig({
-  plugins: [
-    pracht(),
-    prachtOpenApi({
-      info: {
-        title: "Acme API",
-        version: "1.0.0",
-        description: "Public HTTP API for Acme.",
-      },
-      ui: "scalar", // or "swagger", an object, or omit for no UI
-    }),
-  ],
+// plugins: [pracht(), prachtOpenApi({ ... })]
+prachtOpenApi({
+  info: { title: "Acme API", version: "1.0.0", description: "Public HTTP API for Acme." },
+  // ui: "scalar" | "swagger" | { provider, path, title, scriptUrl, styleUrl } — only if asked
 });
 ```
 
-This reserves `/openapi.json` and (with a UI) `/docs`. Both are live in the
-Vite dev server; `pracht build` writes `dist/client/openapi.json` and
-`dist/client/docs/index.html`, which Node, Cloudflare, Netlify, and Vercel serve
-through their existing static-asset paths. Paths are configurable via
-`documentPath` and `ui.path`; the document path **must** end in `.json` so
-static hosts assign the right media type.
+| Artifact | Default URL | Build output | Move with |
+| --- | --- | --- | --- |
+| Document | `/openapi.json` | `dist/client/openapi.json` | `documentPath` (must end in `.json`) |
+| UI | `/docs` | `dist/client/docs/index.html` | `ui: { provider, path }` |
 
-Reserved paths shadow app routes: development logs a warning on a collision and
-production generation replaces the colliding public/build file and reports the
-replacement. Grep the manifest and `public/` for `/docs` before enabling the UI
-on an app that already documents itself there.
+Both are live in `pracht dev` and static files after build. Check each URL
+against `pracht inspect routes --json`, `pracht inspect api --json`, `public/`
+(never overwrite a hand-written `public/openapi.json`), and content outputs,
+and move the artifact on any hit.
 
-## Step 3: Attach the metadata that cannot be inferred
+## Step 3: Private — serve it from an authenticated API route
 
-Paths, methods, path params, and convertible request validators come from the
-routes. Status codes and payload shapes cannot be recovered from an arbitrary
-`Response` or an erased TypeScript type — declare them:
+The plugin always emits public static files, so do not register it. Generate
+the document per request behind the app's auth instead:
 
 ```ts
+// src/api/openapi.ts
+import { generateOpenApiDocument } from "@pracht/openapi";
+
+// /add-auth's wrapper (`true`: 401 without `userId`); else the app's own check.
+import { withSession } from "../server/session.ts";
+
+// One entry per documented route, `file` and `path` as `pracht inspect api --json` prints them.
+const routes = [{ file: "/src/api/items.ts", path: "/api/items" }];
+const modules: Record<string, () => Promise<Record<string, unknown>>> = {
+  "/src/api/items.ts": () => import("./items.ts"),
+};
+
+export const GET = withSession(async () => {
+  const { document } = await generateOpenApiDocument({
+    info: { title: "Acme API", version: "1.0.0" },
+    routes,
+    loadModule: (file) => modules[file](),
+  });
+  return Response.json(document, { headers: { "cache-control": "private, no-store" } });
+}, true);
+```
+
+Under a Vite `base` such as `/app/`, also pass `document: { servers: [{ url:
+"/app" }] }`. For a UI, return `createOpenApiUiHtml({ provider: "scalar",
+documentUrl: withBase("/api/openapi") })` (`withBase` from `@pracht/core`)
+from a second guarded route with `content-type: text/html; charset=utf-8`.
+Keep `routes` in sync when API files change. Not covered here: documenting
+capabilities (Public's `capabilities: true` only).
+
+## Step 4: Attach response contracts
+
+Paths, methods, path params, and request schemas come from `defineApi()`.
+Statuses and payloads cannot be inferred, so wrap each public handler:
+
+```ts
+// src/api/items.ts
 import { defineApi, json } from "@pracht/core";
 import { defineOpenApi } from "@pracht/openapi";
+
+// The route's existing Standard JSON Schema validators. None yet: stop and ask.
+import { createItem, createItemSchema, itemSchema } from "../server/items.ts";
 
 export const POST = defineOpenApi(
   defineApi({
@@ -100,109 +134,94 @@ export const POST = defineOpenApi(
     operationId: "createItem",
     summary: "Create an item",
     tags: ["items"],
-    responses: {
-      201: { description: "Item created", body: itemSchema },
-    },
+    responses: { 201: { description: "Item created", body: itemSchema } },
   },
 );
 ```
 
-`defineOpenApi()` mutates and returns the same handler — validation, dispatch,
-and client inference stay with pracht. Generation adds the framework-known 400
-and 422 validation responses itself, marks a request body optional when the
-validator accepts the empty-body `undefined`, and emits a valid undocumented
-`default` response plus a scoped warning when the contract is unknown.
+The descriptor also takes `description`, `deprecated`, and `security`; a
+response takes `description`, `body`, and `contentType` (default
+`application/json`). Generation adds `400` (body schema) and `422` (any
+schema) itself; a handler without a descriptor gets an undocumented `default`.
 
-## Step 4: Shared document metadata
+Public branch, capabilities with `expose.http`: set `capabilities: true` on
+the plugin instead of hand-documenting them.
+
+## Step 5: Shared document metadata
 
 ```ts
 prachtOpenApi({
   info: { title: "Acme API", version: "1.0.0" },
   document: {
-    servers: [
-      { url: "https://api.example.com", description: "Production" },
-      { url: "http://localhost:3000", description: "Local development" },
-    ],
+    servers: [{ url: "https://api.example.com", description: "Production" }],
     tags: [{ name: "items", description: "Item lifecycle" }],
     components: {
-      securitySchemes: {
-        bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "JWT" },
-      },
+      securitySchemes: { bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "JWT" } },
     },
     security: [{ bearerAuth: [] }],
   },
 });
 ```
 
-A security scheme referenced by an operation's `security` must exist in
-`document.components.securitySchemes`. `document.security` applies globally; set
-`security: []` on an operation to mark it public.
+Every scheme named in a `security` requirement must exist in
+`components.securitySchemes`. `document.security` applies globally;
+`security: []` in a descriptor marks one operation public. With Vite
+`base: "/app/"` and no `document.servers`, generation adds
+`servers: [{ url: "/app" }]`; explicit `servers` (even `[]`) wins.
 
-**Deploy base:** with Vite `base: "/app/"`, the UI loads its document from
-`/app/openapi.json`, and generation adds `servers: [{ url: "/app" }]` when
-`document.servers` is omitted so "Try it out" reaches base-prefixed routes. An
-explicit `document.servers` always wins, including an empty array.
+## Step 6: CI gate
 
-## Step 5: Make it a CI gate
+`failOnWarnings: true` turns every warning into a failed dev request and a
+failed `pracht build`. Enable it only once the build output shows zero
+warnings; catch-all routes and default-export handlers always warn (Step 1),
+so with those present leave it off and run the Step 8 script in CI instead (it
+exits 1 on an undocumented operation). To catch contract drift, commit a copy
+as `openapi.snapshot.json` and run `diff -u openapi.snapshot.json
+dist/client/openapi.json` after each build. Private: the plugin is gone, so run
+both on Step 8's authenticated fetch instead.
 
-Conversion failures are warnings by default, so one unsupported handler does not
-erase the document. Once every public operation has an explicit response
-contract, tighten it:
+## Step 7: UI assets and CSP
 
-```ts
-prachtOpenApi({ info: { title: "Acme API", version: "1.0.0" }, failOnWarnings: true });
-```
+- Both UIs load pinned assets from jsDelivr. Under a no-third-party-CDN
+  policy, copy the pinned bundle into `public/vendor/` and set `scriptUrl`
+  (both) and `styleUrl` (Swagger).
+- The page has a small inline script. A strict CSP must allow its hash plus
+  the asset origin, or the UI must be an app-owned route using the app's nonce
+  (Step 3 shape). See <https://pracht.resynapse.dev/docs/recipes/csp> and
+  `/audit-headers`.
 
-Any warning then fails the dev request and `pracht build`. There is no dedicated
-diff/check command; deterministic build output plus `failOnWarnings` catches
-drift.
-
-## Step 6: UI provider, CDN, and CSP
-
-- `ui: "scalar"` — modern reference with request examples and an API client.
-- `ui: "swagger"` — Swagger UI, with deep links on and the remote validator
-  disabled so internal documents are never sent to `validator.swagger.io`.
-- Both shells load pinned browser assets from jsDelivr. Apps with offline
-  requirements or a no-third-party-CDN policy should self-host and override
-  (`scriptUrl` for both providers, `styleUrl` for Swagger), copying the pinned
-  distribution into `public/vendor/`.
-- The shell also contains a small inline bootstrap script. A strict CSP must
-  allow that exact script by hash (and the asset origin), or the page must be
-  replaced with an app-owned route following the app's nonce policy —
-  self-hosting the bundle alone does not fix an inline-script ban. See
-  <https://pracht.resynapse.dev/docs/recipes/csp> and `/audit-headers`.
-
-## Step 7: Verify
+## Step 8: Verify
 
 ```bash
-pracht dev             # GET /openapi.json and the UI path
-pracht build
+pracht build    # look for "OpenAPI → dist/client/..." and any warning lines
+node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+let bad = 0;
+for (const [p, ops] of Object.entries(d.paths ?? {}))
+  for (const [m, op] of Object.entries(ops))
+    if (op.responses?.default?.description === "Response contract is not documented.") {
+      console.log("undocumented", m.toUpperCase(), p); bad++;
+    }
+console.log(Object.keys(d.paths ?? {}).length, "paths;", bad, "undocumented");
+process.exitCode = bad || !Object.keys(d.paths ?? {}).length ? 1 : 0;' dist/client/openapi.json
 pracht verify --json
 ```
 
-Confirm the document parses, every intended operation is present with a real
-response contract, and no `500`-only `default` responses remain for public
-endpoints. Then run `/audit-headers` if a CSP is in place and
-`/audit-agent-surface` if the document is part of a deliberate agent-facing
-surface.
+Expect every intended operation present and `0 undocumented`. Against
+`pracht dev` (prefix URLs with the Vite `base`):
+
+- Public UI: `curl -s localhost:3000/docs | grep -c <document URL>` is non-zero.
+- Private: `curl -i localhost:3000/api/openapi` without a session returns
+  `401`. Log in with `curl -c jar` against the app's login endpoint, save
+  `curl -sf -b jar localhost:3000/api/openapi > /tmp/openapi.json`, and run the
+  script on that file. A removed plugin's old document URL now returns 404.
 
 ## Rules
 
-1. Treat the document and UI as public unless the hosting layer protects the
-   emitted static files. No secrets, internal hostnames, or credentials in
-   descriptions or examples.
-2. Never embed an OAuth client secret in UI configuration — browser-delivered
-   configuration is observable by every visitor.
-3. Keep the UI and JSON on the same origin.
-4. "Try it out" sends real requests: mutation endpoints must carry the same
-   authentication, authorization, CSRF, rate-limit, and confirmation policies as
-   any other client.
-5. Set a sane static cache policy for the document; immutable caching is wrong
-   unless the URL is versioned or deployments purge it.
-6. Do not hand-document a capability HTTP projection with `defineOpenApi()` —
-   set `capabilities: true` and the plugin documents every `expose.http`
-   capability from its own schemas (`/add-capabilities` owns that contract).
-7. Never overwrite an existing `vite.config.ts` or a hand-written
-   `public/openapi.json` — diff first and confirm with `AskUserQuestion`.
+1. Public-branch files are readable by anyone; keep secrets, internal
+   hostnames, and credentials out of descriptions and examples, and never put
+   an OAuth client secret in UI config.
+2. "Try it out" sends real requests: mutation endpoints keep their auth, CSRF,
+   rate-limit, and confirmation policies.
 
 $ARGUMENTS

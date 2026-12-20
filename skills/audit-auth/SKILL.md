@@ -1,6 +1,6 @@
 ---
 name: audit-auth
-version: 1.5.0
+version: 1.6.1
 description: |
   Find pracht routes and API mutations that look protected but are not: missing
   or non-gating auth middleware and client-only checks.
@@ -15,248 +15,201 @@ allowed-tools:
 
 # Pracht Audit Auth
 
-What the framework guarantees: middleware runs wrap-around style — every
-middleware must return a `Response` (the runtime throws if it doesn't), either
-`return next()` to continue the chain or a short-circuit `Response` to stop it.
-The `redirect()` helper from `@pracht/core` returns a scheme/CRLF-validated
-redirect `Response`. What the framework does NOT decide is *which* routes get
-an auth gate — that is app wiring, and this skill audits it.
+What the framework guarantees: every middleware returns a `Response` (the
+runtime throws otherwise) — `return next()` to continue, or a short-circuit
+`Response` to stop. `redirect()` from `@pracht/core` rejects unsafe schemes and
+CRLF. Which routes get an auth gate is app wiring; this skill audits it.
 
-The pracht auth pattern (see <https://pracht.resynapse.dev/docs/recipes/auth>):
-middleware loads the session onto `context.session` and short-circuits with a
-redirect when there is no user; loaders downstream read `context.session`.
+Prerequisites: a vite config that registers the pracht plugin. Run `pracht`
+through the project's package manager (`npx pracht …`, `pnpm exec pracht …`).
 
-`@pracht/session` is the first-party implementation. Two of its exports map
-straight onto the Gate/Augmenter classification below — `requireSession()` is
-a Gate, `sessionMiddleware()` is an Augmenter — so a project using it can be
-classified from the factory name without reading the middleware body. A
-project that hand-rolls its session instead is not automatically wrong, but
-check it for the things the package handles: an expiry inside the signed
-payload (not only `Max-Age`), a constant-time or `crypto.subtle.verify`
-signature check, `HttpOnly`/`Secure`/`SameSite`, and encryption if the cookie
-carries anything beyond an opaque id.
-
-Prerequisites: `pracht inspect` requires a vite config that registers the
-pracht plugin.
-
-## Step 1: Identify the auth middleware(s)
+## Step 1: Inventory
 
 ```bash
 pracht inspect routes --json
+pracht inspect api --json
+pracht inspect capabilities --json
+pracht verify --json
 ```
 
 MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `doctor`, and `verify` tools to the CLI.
 
-`inspect` reports middleware names, not files. Resolve them according to the
-app's router mode, then read each middleware file and classify it:
+Read `mode` (`manifest` or `pages`) from any inspect payload. Collect `routes`,
+`notFound`, API rows (`path`, `file`, `methods`, `hasDefaultHandler` — a
+default export serves every method not named), and capability
+rows (`name`, `source`, `transports`, `httpPath`, `middleware`). `verify`
+reports every `requireMiddleware` constraint violation as an error.
 
-- **Manifest router:** read the name→file map from `src/routes.ts` (or the
-  configured manifest), where middleware is registered through
-  `defineApp({ middleware: { auth: () => import("./middleware/auth.ts") } })`.
-- **Pages router:** when the Vite config sets `pagesDir`, the generated name
-  `"pages"` resolves to the root `<pagesDir>/_middleware.ts` (or `.tsx`, `.js`,
-  or `.jsx`). It applies to every page route and never wraps API routes. There
-  is no `src/routes.ts` manifest to inspect unless the app has ejected. Follow
-  imports and re-exports into underscore-reserved helpers such as
-  `<pagesDir>/_server/auth.ts`; pracht excludes those helpers from client
-  route/shell registries, but a direct import from client code still bundles
-  them and should be treated as a server-code leak.
+## Step 2: Resolve and classify middleware
 
-Then classify each resolved middleware module:
+`inspect` reports middleware names, not files:
 
-- **Gate** — on auth failure, returns a short-circuit `Response`
-  (`redirect("/login", { request })`, or a 401/403 `Response`) WITHOUT calling
-  `next()`; on success, `return next()`. `requireSession()` from
-  `@pracht/session` is one.
-- **Augmenter** — puts user info on `context` (or, in older code, on request
-  headers), then always returns `next()`. Never short-circuits.
-  `sessionMiddleware()` is one.
-- **Other** — non-auth middleware (rate limit, logging, CORS, etc.).
+| Mode | Name → file |
+| ---- | ----------- |
+| `manifest` | the `defineApp({ middleware: { auth: () => import("./middleware/auth.ts") } })` map in the app manifest (`src/routes.ts` unless `pracht({ appFile })` says otherwise) |
+| `pages` | `"pages"` is `<pagesDir>/_middleware.{ts,tsx,js,jsx}`. It wraps every page route and never API routes. Follow imports into `_`-prefixed helpers such as `<pagesDir>/_server/auth.ts`; a direct import of one from client code bundles it — flag it as a server-code leak. |
 
-Flag any middleware that writes identity onto `args.request.headers`: the
-client controls request headers, so a loader reading `x-user-id` back out is
-trusting attacker-supplied input, and the write throws outright on Cloudflare
-Workers where the incoming `Request` is immutable. Identity belongs on
-`context`.
+Classify each module by behaviour, not filename:
 
-The "Augmenter" category is the silent killer: it makes loaders *think*
-auth is enforced because `request.headers.get('x-user-id')` returns a value
-when present, but unauthenticated requests just get `null` and the loader has
-to handle it. Flag every loader downstream of an Augmenter that doesn't.
+| Class | Behaviour |
+| ----- | --------- |
+| **Gate** | On auth failure returns a `Response` (`redirect("/login", { request })`, 401, 403) without calling `next()`; on success `return next()`. |
+| **Augmenter** | Puts the session or user on `context`, always returns `next()`. Loaders downstream receive an anonymous session and must check it themselves. |
+| **Other** | Rate limit, logging, CORS, etc. |
 
-A shell `loader` that redirects anonymous users is **not** a gate either. A
-client that already holds the shell's data sends `x-pracht-shell-data: <shell>`
-on route-state requests and the server skips the shell loader, so the route's
-data comes back without it running. Flag any shell whose loader is the only
-thing between an anonymous request and the routes under it; the gate belongs
-in middleware.
+`@pracht/session` factories:
 
-## Step 2: Identify protected routes
+- `sessionMiddleware(storage)` — Augmenter.
+- `requireSession(storage, options)` — Gate. Its predicate is
+  `options.isAuthenticated`, defaulting to `"userId" in session.data`; page
+  requests are redirected to `loginPath` (default `/login`), API requests get
+  `options.unauthorized` (default `401`). Confirm the login handler writes the
+  field the predicate reads (`session.set("userId", user.id)` for the
+  default). A predicate that is always true, or reads a field login never
+  sets, is not a Gate. A non-default `contextKey` moves the session off
+  `context.session`; follow it into the loaders.
 
-A route is "expected protected" if any of:
+Always flag, whatever the class:
 
-- It has `auth`/`session`/`requireUser`/similar middleware applied.
-- Its loader reads `context.session`, `getSession`, or (legacy)
-  `x-user-id`/`x-user-email`.
-- It lives under conventional protected paths: `/dashboard*`, `/admin*`,
-  `/account*`, `/settings*`, `/app*` (ask the user to confirm the
-  convention if unclear).
-- The user has flagged it explicitly.
+- Middleware that writes identity onto `args.request.headers` (`x-user-id`):
+  the client controls request headers, and the write throws on Cloudflare
+  Workers. Identity belongs on `context`.
+- A shell `loader` that redirects anonymous users as the only guard. A client
+  holding the shell's data sends `x-pracht-shell-data: <shell>` on route-state
+  requests and the server skips that loader. The gate belongs in middleware.
 
-Build a list of expected-protected routes.
+## Step 3: Expected-protected routes
 
-## Step 3: Check coverage per protected route
+A route is expected protected if any of, in this order:
 
-For each expected-protected route:
+1. It matches a `requireMiddleware(pattern, ...names)` constraint whose named
+   middleware is a Gate, in `defineApp({ constraints })` (pages mode: the
+   `constraints` export of `_app.config.ts`).
+2. It has `auth`/`session`/`requireUser`-style middleware applied.
+3. Its loader reads `context.session`, `getSession`, or `x-user-id`.
+4. It sits under `/dashboard*`, `/admin*`, `/account*`, `/settings*`, `/app*`
+   (ask the user to confirm the convention if unclear).
+5. The user flagged it.
 
-1. From `pracht inspect routes --json`, read the resolved `middleware` array.
-2. Confirm at least one **Gate** middleware is present.
-3. Confirm the gate runs **before** any other middleware that depends on
-   identity (order matters).
-4. If only an Augmenter is present, mark as `augmented-only`.
-5. For pages-router routes, inspect `render` too. A root pages Gate on an
-   `ssg` or `isg` route does not protect the static document per visitor:
-   document middleware runs during build/revalidation with a sanitized request,
-   while later route-state requests are separate live requests. Unless an
-   independently verified platform/CDN edge gate protects the document, report
-   the route as `error` / `unprotected-static` and recommend `ssr`/`spa` for
-   session-gated pages.
+## Step 4: Route coverage
 
-## Step 4: Check the API surface
+For each expected-protected route, from its resolved `middleware` array:
 
-Mutation endpoints (`POST`, `PUT`, `PATCH`, `DELETE`) are the highest-impact
-target. From `pracht inspect api --json`:
+1. A Gate is present, and it runs before any middleware that reads identity.
+2. Only an Augmenter → `augmented-only`; list each downstream loader that
+   reads the session without checking it.
+3. Apply the render-mode table:
 
-- Each API route reports `path`, `file`, `methods`, and `hasDefaultHandler`
-  (the last requires a current `@pracht/cli`). A `default`-export handler
-  serves ALL methods but reports `methods: []` — treat
-  `hasDefaultHandler: true` as "every method exposed". On older CLIs where
-  the field is missing, grep the handler file for `export default` instead.
-- For each mutation handler (named method export or default handler) and each
-  HTTP- or remote-MCP-exposed capability, check whether
-  `defineApp({ api: { middleware } })` applies a Gate, OR the handler/capability
-  reads and validates a session itself. App-level API middleware wraps generated
-  capability endpoints before capability-specific middleware.
-- For remote MCP, cookie-bearing transport requests are rejected before
-  capability dispatch and only `Authorization` is forwarded. Flag MCP-exposed
-  capabilities whose gate depends on a browser session cookie or a custom
-  credential header that the projection does not carry.
-- Treat `context.agent` as framework-owned, read-only verified identity. Flag
-  middleware or capability code that attempts to mutate or replace it instead
-  of deriving application authorization state on a separate context field.
-- When a custom adapter supplies a frozen or sealed context, flag authorization
-  helpers that read `agent` or middleware-added fields through `this`. The
-  framework binds private-field methods to the immutable source receiver, which
-  cannot observe fields added on its extensible overlay. Callable fields keep
-  their own API and arrays keep their brand. Application-defined
-  `Symbol.toStringTag` branding does not affect whether an ordinary context can
-  be overlaid, but immutable native built-ins such as `Map` and `Date` fail
-  closed because an overlay cannot preserve their internal slots. Use a fresh
-  mutable wrapper when a context needs native built-ins or when receiver-bound
-  helpers depend on request state.
-- Inspect every HTTP-, WebMCP-, or MCP-exposed capability body for
-  `invokeCapability()`. Direct composition never re-applies app-level API
-  middleware. Remote MCP additionally re-applies the callee's `agentPolicy`
-  and refuses destructive callees unless the tool being served is itself a
-  destructive capability that already cleared prepare/commit — a request-scoped
-  grant over every destructive callee, private ones included, so audit a
-  confirmed destructive tool's body the way you would a confirmed HTTP
-  endpoint's. Private non-destructive capabilities stay composable and rely on
-  their named middleware for authorization. For
-  HTTP/WebMCP composition, flag sensitive callees whose required transport
-  authorization or approval is absent from the composing capability and the
-  callee's named middleware.
-- Common bug: dashboard route is protected by middleware, but
-  `POST /api/items` is not — attacker bypasses the UI entirely.
+| `render` | Build evidence | What a visitor gets | Severity / verdict |
+| -------- | -------------- | ------------------- | ------------------ |
+| `ssr`, `spa`; dynamic `ssg`/`isg` without `getStaticPaths` | — | Gate runs on every request | `info` / `protected` |
+| `ssg`, `isg` | build log `Warning: SSG route "<path>" returned status <3xx/401/403>, skipping.` (or `ISG`) | No stored page; a serverful adapter renders it live and the Gate runs | `warn` / `mis-declared` — set `render: "ssr"` |
+| `ssg`, `isg` | page prerendered (no skip warning; `dist/client/<path>/index.html` or an ISG entry exists) | The stored anonymous HTML, middleware never runs | `error` / `unprotected-static` |
+| any | static adapter (`pracht verify` error: routes use request middleware) | Build rejected; a static host cannot run the Gate | `error` / `unprotected-static` — make it public or use a serverful adapter |
+
+## Step 5: API and capability coverage
+
+Mutation endpoints (every method except `GET`/`HEAD`, or `hasDefaultHandler:
+true`) are the highest-impact target. Common bug: `/dashboard` is gated but
+`POST /api/items` is not.
+
+| Surface | Authorized by |
+| ------- | ------------- |
+| API route, `manifest` mode | `defineApp({ api: { middleware } })` Gate, or a session check in the handler |
+| API route, `pages` mode | the handler itself or a wrapper it calls (`withAuth(handler)`) — pages apps have no `api.middleware` and `_middleware` does not wrap API routes |
+| Capability with `http` (and `webmcp`, which calls the same HTTP path) | `api.middleware`, then the capability's own `middleware` names, then `run()` |
+| Capability with `mcp` | the same chain, on a request carrying only the forwarded `Authorization` header — remote MCP rejects cookie-bearing requests, so a cookie-session Gate authorizes nobody |
+| Capability with no transports, reached by `invokeCapability()` | its named `middleware` only — direct composition never re-applies `api.middleware` |
+
+Emit one row per transport when the same capability's gates differ. Trust
+config, `agentPolicy`, and destructive confirmation belong to
+`/audit-agent-surface`.
 
 ### Server islands
 
 Every module in `src/server-islands/` (or `pracht({ serverIslandsDir })`) is
-reachable at `GET /__pracht/server-island` with the visitor's cookies, for any
-page whose route or shell lists it in `export const serverIslands = [...]` —
-with that route's middleware
+served at `GET /__pracht/server-island` with the visitor's cookies, for any
+page whose route or shell lists it in `export const serverIslands = [...]`,
+under that route's middleware
 (see <https://pracht.resynapse.dev/docs/server-islands#security>). Map each
-server island to the routes that list it, directly or through their shell.
+island to the routes that list it, directly or through their shell, and flag:
 
-- Flag a server island listed by both gated and ungated routes whose loader
-  returns user-specific data without checking `context` itself — `error`: the
-  ungated route serves it to anyone.
-- Flag pages that gate a server island only at render time
-  (`{isAdmin && <AdminStats />}` behind a loader check, not middleware) —
-  `error`: the endpoint runs it for anyone who passes that route's middleware.
-- Flag server island loaders that pick *whose* data to load from `props`
-  (`userId`, `orderId`, `accountId`) — the caller controls the query string
-  (`error`, IDOR). Identity must come from `context`.
-- Flag server island loaders with side effects (writes, sends) — the endpoint is
-  a `GET` (`warn`).
+- `error` — listed by both gated and ungated routes, and its loader returns
+  user-specific data without checking `context`.
+- `error` — gated only at render time (`{isAdmin && <AdminStats />}`): the
+  endpoint runs it for anyone who passes the route's middleware.
+- `error` (IDOR) — the loader picks whose data to load from `props`
+  (`userId`, `orderId`); the caller controls the query string.
+- `warn` — the loader has side effects; the endpoint is a `GET`.
 
-## Step 5: Client/server enforcement parity
+### Client-only checks
 
-Grep client components for patterns like `if (!user) return <Login />`. For
-each occurrence, confirm that **the data path is also gated server-side**.
-Client-side gating without a server gate is purely cosmetic and a common
-source of "I see the data flash before redirect" or worse, leaked data via
-SPA route loaders.
+Grep components for `if (!user) return <Login />`-style guards. For each,
+confirm the data path (loader, route-state, API) is gated server-side;
+otherwise `warn` / `client-only`.
 
-## Step 6: Session cookie sanity
+### Session configuration
 
-With `@pracht/session`, check the configuration rather than the mechanics:
-`cookie.secrets` read from `serverEnv` (never a literal), the storage built
-inside a function rather than at module scope (Workers env is request-scoped),
-a `__Host-` cookie name unless subdomain sharing is required, and `sameSite`
-matching the app's embedding needs. A `store` is required for logout to
-invalidate a session anywhere other than the browser that asked.
+With `@pracht/session`: `cookie.secrets` from `serverEnv` (never a literal),
+storage built inside a function rather than at module scope (Workers env is
+request-scoped), a `__Host-` cookie name unless subdomains share it, and a
+`store` if logout must invalidate the session everywhere. The login handler
+must call `session.regenerate()` after credentials verify and before writing
+the user: missing on a store-backed app is `error` / `fixation`, on a
+cookie-only app `info`. Check 2FA completion, role assumption, and
+impersonation the same way.
 
-Then check the **login path for `session.regenerate()`**, called after
-credentials verify and before the user is written onto the session. Its
-absence is session fixation: with a store, an attacker who can plant a cookie
-for the host keeps a valid pointer to the session that becomes authenticated.
-Flag it as `error`/`fixation` on any store-backed app; on a cookie-only app it
-is `info` (the cookie carries the sealed data, not a pointer), but still worth
-adding before the app grows a store. Audit every other privilege change the
-same way — 2FA completion, role assumption, impersonation.
+A hand-rolled session must have an expiry inside the signed payload (not only
+`Max-Age`), a constant-time or `crypto.subtle.verify` signature check,
+`HttpOnly`/`Secure`/`SameSite`, and encryption if the cookie holds more than
+an opaque id.
 
-Cross-reference with `audit-csrf`: the same cookies that authorize the user
-are the CSRF target. Recommend running `audit-csrf` after this skill.
+## Step 6: Verify the verdicts
+
+Serve the production build: `pracht preview` (rebuilds `dist/`) for Node,
+Cloudflare, and static builds, on `$PORT` or 3000 — start it in the
+background, wait for the port, stop it when done. For Netlify/Vercel use a
+deployed preview URL. Probe every `protected`, `mis-declared`, and
+`unprotected*` row without cookies:
+
+```bash
+curl -s -o /dev/null -D - http://localhost:3000/dashboard
+curl -s -H 'x-pracht-route-state-request: 1' http://localhost:3000/dashboard
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:3000/api/items
+```
+
+| Probe | Gated | Unprotected |
+| ----- | ----- | ----------- |
+| document | `3xx` to the Gate's `loginPath` | `200` |
+| route-state | `200` JSON `{"redirect":"<loginPath>…"}` | `200` JSON carrying `data` |
+| API `POST` | `401` or `403` | `2xx` or the handler's own error |
+
+An unprotected mutation probe runs the handler: send one only after the user
+confirms the preview's data is disposable, else mark the row `unverified`. A
+capability validates input before its middleware, so probe an `effect: "read"`
+capability behind the same Gate, or send valid input under that confirmation.
+Never probe production without the user's go-ahead.
 
 ## Step 7: Report
 
-| Route/API | Expected | Resolved middleware | Gate present? | Severity | Verdict |
-| --------- | -------- | ------------------- | ------------- | -------- | ------- |
+| Route/API/capability | Transport | Expected | Resolved middleware | Gate? | Probe | Severity | Verdict |
+| -------------------- | --------- | -------- | ------------------- | ----- | ----- | -------- | ------- |
 
-Severity is the primary scale; the verdict is a secondary domain label:
+| Severity / verdict | Meaning |
+| ------------------ | ------- |
+| `error` / `unprotected` | No Gate on a route or endpoint expected protected. |
+| `error` / `inconsistent` | UI route gated; sibling API or capability not. |
+| `error` / `unprotected-static` | Prerendered HTML served without the Gate, or a Gate on a static build. |
+| `error` / `fixation` | Store-backed session, no `regenerate()` at login. |
+| `warn` / `mis-declared` | `ssg`/`isg` route whose prerender the Gate skips; set `ssr`. |
+| `warn` / `augmented-only` | Session loaded, never enforced; loader must handle anonymous. |
+| `warn` / `client-only` | Server serves the data; client hides the UI. |
+| `info` / `protected` | Gate confirmed and the Step 6 probe matched "Gated". |
+| `info` / `public-by-design` | Login, signup, marketing — list, do not flag. |
 
-- `error` / `unprotected` — no auth middleware on a route the user expects
-  protected.
-- `error` / `inconsistent` — UI route is gated; sibling API is not.
-- `error` / `unprotected-static` — a pages-router SSG/ISG document relies on
-  request/session middleware without an independent per-request edge gate.
-- `warn` / `augmented-only` — middleware reads session but never blocks;
-  loader must handle null user.
-- `warn` / `client-only` — server allows; client hides UI.
-- `error` / `fixation` — store-backed session, no `regenerate()` at login.
-- `info` / `protected` — gate confirmed.
-- `info` / `public-by-design` — deliberately exposed (login, signup,
-  marketing).
+Recommend `/audit-csrf` next: the cookies that authorize the user are the CSRF
+target.
 
-## Rules
-
-1. The framework's `pracht inspect routes --json` and `pracht inspect api
-   --json` are the source of truth — group inheritance is already resolved.
-2. Recognize Gates by behavior (short-circuits with a `Response` without
-   calling `next()` on failure), not by filename — projects use `auth.ts`,
-   `requireUser.ts`, `session.ts`, etc.
-3. An Augmenter is a valid pattern when paired with a separate Gate or a
-   loader that explicitly handles the unauthenticated case. Flag it; don't
-   condemn it.
-4. Public routes deliberately exposed (login, signup, marketing) should be
-   listed but not flagged.
-5. Do not auto-add middleware. Auth wiring is policy.
-6. Treat allowed composed capability reachability as transitive. MCP blocks
-   destructive callees unless the served tool already cleared its own
-   confirmation gate, and re-applies `agentPolicy`; named middleware remains
-   the authorization seam for private non-destructive composition. Audit events
-   identify every nested attempt with `transport: "server"` and trusted request
-   provenance in `via`, but observability is not an authorization gate.
+Do not auto-add middleware or change render modes: auth wiring is policy.
 
 $ARGUMENTS

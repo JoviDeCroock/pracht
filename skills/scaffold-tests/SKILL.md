@@ -1,9 +1,10 @@
 ---
 name: scaffold-tests
-version: 1.2.1
+version: 1.3.2
 description: |
-  Set up Vitest for pracht routes, loaders, and middleware in browser mode or
-  JSDOM, with `@pracht/test` helpers and runnable example tests.
+  Set up Vitest for pracht loaders, middleware, and route components — a Node
+  project for server code plus a JSDOM or browser-mode project for components
+  — with `@pracht/test` helpers and runnable example tests.
   Use for "scaffold tests", "set up Vitest", "add unit tests", "test this
   loader", "test this route".
 allowed-tools:
@@ -18,148 +19,126 @@ allowed-tools:
 
 # Pracht Scaffold Tests
 
-Generate Vitest tests aligned with pracht's testing recipe
-(<https://pracht.resynapse.dev/docs/recipes/testing>). Loaders and API handlers
-are plain async functions — they test directly with no framework bootstrap.
-Component tests need a renderer; the user picks the flavor.
+Follows <https://pracht.resynapse.dev/docs/recipes/testing>. API handlers belong to `/pracht-test-api`, Playwright to `/scaffold-e2e`.
 
-## Step 1: Pick the rendering strategy
+Commands are shown for pnpm; use the manager the lockfile names
+(`npm i -D` / `npm run`, `yarn add -D` / `yarn`, `bun add -d` / `bun run`).
 
-Use `AskUserQuestion` to choose between:
+MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*` and `verify` tools.
 
-1. **Browser mode** — `vitest` with `@vitest/browser` and
-   `vitest-browser-preact`.
-   - Pros: real browser, real events, fewer hydration false positives,
-     screenshots, works for SPA-mode interaction tests.
-   - Cons: slower, heavier setup, requires a browser binary on CI.
-2. **JSDOM** — `vitest` with `@testing-library/preact`.
-   - Pros: fast, lightweight, runs anywhere.
-   - Cons: JSDOM lacks layout, certain DOM APIs; brittle for complex UIs.
+## Step 1: Pick the component renderer
 
-If the project already has one configured, default to it and confirm.
+If `vitest.config.*` already exists, read it and keep its choice. Otherwise ask
+once with `AskUserQuestion`:
 
-## Step 2: Install dependencies
+| Choice | Packages | Use when |
+| --- | --- | --- |
+| JSDOM (default) | `jsdom @testing-library/preact @preact/preset-vite` | fast, CI-friendly, no layout |
+| Browser mode | see Vitest-major table, plus `vitest-browser-preact @preact/preset-vite` | real events/layout; needs Chromium on CI |
+| None | — | loader and middleware tests only |
 
-Detect the package manager from the lockfile.
-
-Common (both modes):
+## Step 2: Install
 
 ```bash
-pnpm add -D vitest @types/node @pracht/test
+pnpm add -D vitest @pracht/test
 ```
 
-`@pracht/test` provides the typed args factories (`createLoaderArgs`,
-`createApiArgs`, `createMiddlewareArgs`, `createApiMiddlewareArgs`), the
-`runMiddleware()` chain runner, `submitForm()`, and the
-`readJson()`/`readRedirect()` response readers used in the templates below.
+`test.projects` needs Vitest 3.2 or newer. Browser mode depends on the major
+that installed (`pnpm vitest --version`):
 
-Component-test extras — `@preact/preset-vite` must be an explicit dev
-dependency: the configs in Step 3 import it, and a transitive-only copy
-fails under pnpm's strict `node_modules`.
+| Vitest | Install | `browser.provider` |
+| --- | --- | --- |
+| 3.2–3.x | `@vitest/browser playwright` | `"playwright"` |
+| ≥ 4 | `@vitest/browser-playwright playwright` | `playwright()` imported from `@vitest/browser-playwright` |
 
-**Browser mode**:
+Browser mode also needs `pnpm exec playwright install chromium`.
 
-```bash
-pnpm add -D @vitest/browser playwright vitest-browser-preact @preact/preset-vite
-```
+## Step 3: Write `vitest.config.ts`
 
-**JSDOM mode**:
-
-```bash
-pnpm add -D jsdom @testing-library/preact @testing-library/jest-dom @preact/preset-vite
-```
-
-If the project only needs loader/middleware tests (no component rendering),
-skip the extras entirely and use the plugin-less config in Step 3.
-
-## Step 3: Wire `vitest.config.ts`
-
-**Browser mode**:
+If a config exists, show the diff and merge; never clobber. Server tests are
+`*.test.ts` and component tests `*.test.tsx`, so server code never runs in a
+DOM project.
 
 ```ts
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 import preact from "@preact/preset-vite";
 
 export default defineConfig({
-  plugins: [preact()],
   test: {
-    browser: {
-      enabled: true,
-      provider: "playwright",
-      instances: [{ browser: "chromium" }],
-    },
+    exclude: [...configDefaults.exclude, "e2e/**"],
+    projects: [
+      {
+        extends: true,
+        test: { name: "server", include: ["src/**/*.test.ts"], environment: "node" },
+      },
+      {
+        extends: true,
+        plugins: [preact()],
+        test: {
+          name: "dom",
+          include: ["src/**/*.test.tsx"],
+          environment: "jsdom",
+        },
+      },
+    ],
   },
 });
 ```
 
-**JSDOM mode**:
+- Browser mode: in the `dom` project replace `environment` with
+  `browser: { enabled: true, provider: <from table>, instances: [{ browser: "chromium" }] }`.
+- None: drop the `dom` project and the preset import.
 
-```ts
-import { defineConfig } from "vitest/config";
-import preact from "@preact/preset-vite";
-
-export default defineConfig({
-  plugins: [preact()],
-  test: {
-    environment: "jsdom",
-    setupFiles: ["./test/setup.ts"],
-  },
-});
-```
-
-`test/setup.ts` (JSDOM only):
-
-```ts
-import "@testing-library/jest-dom/vitest";
-```
-
-**Loader/middleware-only mode** (no components) — matches the minimal config
-in https://pracht.resynapse.dev/docs/recipes/testing.md; no preset, no extra deps:
-
-```ts
-import { defineConfig } from "vitest/config";
-
-export default defineConfig({
-  test: {
-    // Exclude E2E tests (run those with Playwright)
-    exclude: ["e2e/**", "node_modules/**"],
-  },
-});
-```
-
-If `vitest.config.ts` already exists, merge — never clobber.
+`vitest.config.ts` replaces `vite.config.ts`, so the pracht plugin and its
+`virtual:pracht/*` modules are absent. A component importing one, or server
+code, gets `vi.mock()` for that import. Components that read `useSearch()`
+or shell data are left to `/scaffold-e2e`.
 
 ## Step 4: Generate the tests
 
-MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `generate_*`, `doctor`, and `verify` tools to the CLI.
+```bash
+pracht inspect routes --json
+```
 
-This skill covers **loaders, middleware, and components**. For API handlers
-(`src/api/**`), delegate to `/pracht-test-api` — it owns handler enumeration and
-per-method test generation; don't duplicate a weaker version here.
+Ask which routes to cover, or take paths from `$ARGUMENTS`. Read each file
+before writing a test: test only exports that exist, and import the loader
+from `loaderFile` when the route entry has one. For an existing test file, add
+only uncovered cases, as a diff.
 
-Use `pracht inspect routes --json` to find targets. Ask the user which subset
-to scaffold, or pass paths via `$ARGUMENTS`.
-
-### Loader test template
+### Loader → `<route-file>.loader.test.ts`
 
 ```ts
 import { describe, it, expect } from "vitest";
 import { createLoaderArgs } from "@pracht/test";
-import { loader } from "./<route-file>";
+import { loader } from "./<route-or-loader-file>";
 
 describe("<route> loader", () => {
-  it("returns the expected shape", async () => {
+  it("returns data", async () => {
     const data = await loader(createLoaderArgs({ url: "/<path>" }));
-    expect(data).toBeDefined();
+    expect(data).toMatchObject({ /* the keys and values this loader returns */ });
   });
 });
 ```
 
-Pass `params`, `headers`, a partial `context`, or a JSON-encoding `body` as
-needed; the factory defaults everything else and exposes `controller` (the
-`AbortController` behind `args.signal`) for cancellation tests.
+A zero-parameter loader is called as `await loader()`, with no
+`createLoaderArgs`. Pass `params` for dynamic segments, `headers`, and a
+partial `context`. When
+the loader is typed `SearchArgs<typeof search>`, spread the args and add the
+schema's parsed output:
+`loader({ ...createLoaderArgs({ url: "/<path>?page=2" }), search: { page: 2 } })`.
+For routes with `getStaticPaths`, add a test that calls it and asserts every
+entry has the route's params.
 
-### Middleware test template
+### Middleware → `<middleware-file>.test.ts`
+
+Generate only the cases the middleware has:
+
+| Behaviour | Test |
+| --- | --- |
+| Calls `next()` unconditionally | returns the final handler's response |
+| Returns a redirect / 401 when a condition fails | `readRedirect(response).location` or `response.status` for the failing request |
+| Gate that passes with a session | the passing case uses a cookie minted below |
+| Sets `context` fields | a final handler that asserts on `args.context` |
 
 ```ts
 import { describe, it, expect } from "vitest";
@@ -167,15 +146,15 @@ import { createMiddlewareArgs, readRedirect, runMiddleware } from "@pracht/test"
 import { middleware } from "./<middleware-file>";
 
 describe("<name> middleware", () => {
-  it("redirects unauthenticated requests", async () => {
+  it("redirects anonymous requests", async () => {
     const response = await runMiddleware(middleware, createMiddlewareArgs({ url: "/dashboard" }));
     expect(readRedirect(response).location).toMatch(/^\/login/);
   });
 
-  it("calls through when authenticated", async () => {
+  it("calls through", async () => {
     const response = await runMiddleware(
       middleware,
-      createMiddlewareArgs({ url: "/dashboard", headers: { cookie: "session=valid" } }),
+      createMiddlewareArgs({ url: "/dashboard", headers: { cookie: await sessionCookie() } }),
       async () => new Response("handler ran"),
     );
     expect(await response.text()).toBe("handler ran");
@@ -183,79 +162,76 @@ describe("<name> middleware", () => {
 });
 ```
 
-`runMiddleware()` accepts an array to test a chain in manifest order,
-including `context` mutations flowing downstream and returned-response
-short-circuits. A thrown `Response` resolves by default, matching page/API
-outer normalization. For raw capability-chain behavior, pass
-`undefined, { thrownResponse: "reject" }` after the args/final-handler slots;
-prefer `createCapabilityTestHost()` so the test asserts the real typed
-`internal_error` envelope. For middleware attached through `defineApp({ api })`,
-use `createApiMiddlewareArgs()` so `route` has the API metadata shape.
+`@pracht/session` cookies are sealed, so a literal `session=valid` never
+passes. Mint one with the app's own storage (set its secret env var with
+`vi.stubEnv` first if the storage reads it):
 
-### Component test template (browser mode)
+```ts
+import { sessions } from "../server/session"; // the app's createSessionStorage() module
 
-```tsx
-import { describe, it, expect } from "vitest";
-import { render } from "vitest-browser-preact";
-import { Component } from "./<route-file>";
-
-describe("<route> component", () => {
-  it("renders the heading", async () => {
-    const screen = render(<Component data={{ /* mock loader data */ }} params={{}} />);
-    await expect.element(screen.getByRole("heading")).toBeVisible();
-  });
-});
+async function sessionCookie() {
+  const storage = sessions();
+  const session = await storage.getSession(null);
+  session.set("userId", "test-user");
+  return (await storage.commitSession(session)).split(";")[0];
+}
 ```
 
-### Component test template (JSDOM)
+`runMiddleware()` also takes an array to test a chain in manifest order. For
+middleware attached via `defineApp({ api })`, use `createApiMiddlewareArgs()`.
+
+### Component → `<route-file>.test.tsx`
+
+Route components read `useRouteData()`, `useParams()`, and `<Link route>`
+from `PrachtRuntimeProvider`, so render them inside it. Import
+`Component` or the default export, whichever the file has. Pass the props its
+parameter type requires: `data` and `params` for `RouteComponentProps`, none
+for `Component()`.
 
 ```tsx
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/preact";
+import { PrachtRuntimeProvider } from "@pracht/core";
 import { Component } from "./<route-file>";
 
+const data = {
+  /* loader data shape */
+};
+
 describe("<route> component", () => {
-  it("renders the heading", () => {
-    render(<Component data={{ /* mock loader data */ }} params={{}} />);
-    expect(screen.getByRole("heading")).toBeInTheDocument();
+  it("renders", () => {
+    render(
+      <PrachtRuntimeProvider routeId="<route id>" url="/<path>" data={data} params={{}}>
+        <Component data={data} params={{}} />
+      </PrachtRuntimeProvider>,
+    );
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("<expected heading>");
   });
 });
 ```
 
+- Browser mode: `import { render } from "vitest-browser-preact"`, then
+  `const screen = await render(…)` and
+  `await expect.element(screen.getByRole("heading", { level: 1 })).toHaveTextContent("<expected heading>")`.
+- Component uses `<Link route>`: pass `routes={routes}` to the provider,
+  imported from the generated `src/pracht-routes.ts` (run `pracht typegen`
+  if it is missing).
+- Loaderless route: `data={undefined}` on the provider.
+
 ## Step 5: Wire `package.json`
 
-Add (or merge) scripts:
-
-```json
-{
-  "scripts": {
-    "test": "vitest run",
-    "test:watch": "vitest"
-  }
-}
-```
-
-If `pnpm test` already exists, do not overwrite.
+Add `"test": "vitest run"` and `"test:watch": "vitest"`. If a `test` script
+already exists, ask before changing it.
 
 ## Step 6: Verify
 
 ```bash
 pnpm test
+pnpm typecheck  # no such script: pnpm exec tsc --noEmit
 pracht verify --json
 ```
 
-If anything fails on first run, report the failure and the fix. Do not commit
-broken scaffolding.
-
-## Rules
-
-1. Ask the rendering-strategy question once per project; persist by
-   inspecting `vitest.config.ts` on subsequent runs.
-2. Only test exports that exist — read the route file before generating.
-3. Use `@pracht/test`'s factories for `BaseRouteArgs`/`LoaderArgs`
-   construction instead of hand-building args objects.
-4. For routes with `getStaticPaths`, scaffold a separate test that calls it.
-5. Generated tests should pass on first run with a placeholder assertion;
-   the user fills in real expectations.
+Every generated test must pass and typecheck. Fix a fixture or assertion you
+got wrong; a failure that reproduces an app bug is reported, not deleted.
 
 $ARGUMENTS

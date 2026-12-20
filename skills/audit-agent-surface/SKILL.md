@@ -1,6 +1,6 @@
 ---
 name: audit-agent-surface
-version: 1.1.0
+version: 1.2.3
 description: |
   Inventory what agents can reach in a pracht app (capability exposure, `agents`
   trust config, MCP auth, `llms.txt`, Markdown, OpenAPI) and report anything
@@ -16,322 +16,231 @@ allowed-tools:
 
 # Pracht Audit Agent Surface
 
-pracht's agent surface is opt-in end to end (<https://pracht.resynapse.dev/docs/agents>). State that baseline before
-auditing the opt-outs:
+pracht's agent surface is opt-in end to end
+(<https://pracht.resynapse.dev/docs/agents>). State that baseline first:
 
-- No loader or API route is ever inferred as a capability; a capability without
-  `expose` is unreachable over the network.
-- `destructive` capabilities may be exposed over HTTP and remote MCP, never as
-  WebMCP page tools, and every dispatch is confirmation-gated.
-- Remote MCP rejects cookie-bearing requests and browser origins not listed in
-  `agents.mcp.allowedOrigins`, and serves destructive capabilities only with
-  `agents.mcp.destructive` plus a registered approval store — otherwise it
-  filters them out. `agents.mcp.auth` makes it an OAuth 2.0 protected resource;
-  without it the endpoint is open and authentication is middleware's job.
-- An app that registers neither capabilities nor `agents` has the dispatch path
-  and Web Bot Auth verifier dropped from its server bundle at build time.
-
-This skill reports; it never mutates. Prerequisites: `pracht inspect` needs a
-vite config registering the pracht plugin.
+- No loader or API route is inferred as a capability; a capability without
+  `expose` has no network URL.
+- `destructive` capabilities may use HTTP and remote MCP, never WebMCP. Their
+  HTTP and MCP calls go through prepare/commit confirmation. Server-side
+  `invokeCapability()` is trusted composition and is not confirmation-gated,
+  except under an MCP tool call, where a destructive callee needs the served
+  tool itself to be a confirmed destructive capability.
+- Remote MCP rejects cookie-bearing requests and browser origins not in
+  `agents.mcp.allowedOrigins`. `agents.mcp.auth` makes it an OAuth 2.0
+  protected resource; without it, authorization is middleware's job.
+This skill reports; it never mutates.
 
 MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `doctor`, and `verify` tools to the CLI.
 
-## Step 1: Inventory the declared surface
+## Step 1: Inventory
 
 ```bash
-pracht inspect agents --json         # the whole configured surface in one call
-pracht inspect capabilities --json   # name, effect, transports, HTTP path, middleware, schemas
-pracht inspect routes --json         # markdown negotiation, hydration, middleware
+pracht inspect agents --json         # webBotAuth, confirmation, MCP endpoint/auth, llmsTxt, per-capability summary
+pracht inspect capabilities --json   # schemas, middleware, transports; mcpRuntimeStatus, mcpUnavailableReasons
+pracht inspect routes --json         # mode, markdown, hydration, middleware
 pracht inspect api --json
-pracht verify --json                 # contract, exposure, and projection checks
+pracht verify --json
 ```
 
-`inspect agents` reports `webBotAuth`, confirmation policy, MCP endpoint and
-OAuth policy, `llmsTxt`, each capability's effect/policy/transports/path, and
-exposure counts (`private` means unexposed). Use `inspect capabilities` for
-schemas and middleware.
+If an `inspect` command exits with an error, quote it as an `error` finding,
+inventory what you can read from source, and mark unresolved fields `unknown`;
+never infer policy for a module that did not load.
 
-Build the inventory table: capability → effect → transports → HTTP path →
-middleware → `agentPolicy`. A capability reported as `unreadable` means
-`@pracht/capabilities` is not installed; treat it as an `error` and stop
-reasoning about its policy until it loads.
+Where the config lives: manifest app → `defineApp({ agents, capabilities })`;
+`"mode": "pages"` → `agents` export of `src/pages/_app.config.ts` and every
+module in `src/capabilities/`. `llmsTxt.enabled: null` means an older plugin:
+report `unknown`.
 
-Cross-check `inspect agents` against the app's `agents` config: the manifest's
-`agents` block, or the `agents` export of `src/pages/_app.config.ts` when
-`inspect` reports `"mode": "pages"`. It reads resolved app and production
-`llmsTxt` config, including computed branches. `llmsTxt.enabled: null` means an older
-plugin: report unknown and recommend upgrading. Use resolved
-`mcp.auth`; `null` means framework OAuth is open.
+## Step 2: Reach per capability
 
-Where capabilities are declared differs by router; what they expose does not.
-A pages app registers every module in `src/capabilities/` — read that
-directory, not a `capabilities` key. A pages app is not surface-free just
-because it has no `src/routes.ts`.
+Build one row per capability: name → effect → transports → reach → guard.
 
-## Step 2: Exposure vs. intent
+| Transport | Reach |
+| --- | --- |
+| none | Private: only server code via `invokeCapability()` |
+| `http` | `POST` at `httpPath` for any client |
+| `webmcp` | Page tool on its routes, acting as the signed-in user in their tab; no tools when the route's hydration is `"none"` |
+| `mcp` | A remote tool only when the top-level `mcpRuntimeStatus` is `ready` and the tool is served |
 
-For every exposed capability, ask whether the exposure is deliberate:
+An `mcp` transport is not served when: no `agents.mcp` endpoint
+(`no-endpoint`); the tool declares `expose.mcp.scopes` and the endpoint has no
+`auth` (`scopes-need-auth`); or it is destructive without
+`agents.mcp.destructive` (`destructive-not-enabled`). A destructive tool that
+would be served but lacks its preconditions (Step 5) blocks the **whole
+endpoint** (`mcpRuntimeStatus: "blocked"`, reasons in
+`mcpUnavailableReasons`). Text output labels unserved tools `mcp(unserved)`;
+`mcp(unverified)` is `unknown`. Report reachable, unserved, blocked, and
+unknown separately.
 
-- `expose.mcp` set but no `agents.mcp` configured — declared, served by
-  nothing. `pracht verify` warns; report it so the intent gets resolved.
-- `expose.mcp` set on an operation whose authorization relies on a browser
-  session — remote MCP rejects cookies, so the only credentials it sees are the
-  forwarded `Authorization` header and `context.agent`. A middleware chain that
-  reads a session cookie authorizes nobody there.
-- `expose.webmcp` — the in-page agent acts as the signed-in user in their tab.
-  Confirm that is intended for every one, and that the route's hydration is not
-  `"none"` (which registers no tools). Flag a webmcp capability whose effective
-  agent policy is `"require"` (capability-level, or inherited from
-  `agents.webBotAuth.policy`): page-tool calls are unsigned browser fetches, so
-  the tool is dead — every call 401s. Also check that capabilities returning
-  user-generated or third-party content set
-  `expose.webmcp: { untrustedContent: true }` so hosts treat the output as
-  untrusted. Flag `exposedTo` and outputs above 1.5K. Consequential work is
-  `destructive`, so never WebMCP.
-- Private capabilities used as building blocks: `invokeCapability()` runs their
-  named middleware but **not** app-level `api.middleware`. Their named
-  middleware is the only authorization seam — flag private capabilities with an
-  empty `middleware` list that touch sensitive data.
-- Custom `expose.http.path` values that land outside `/api/**` and therefore
-  escape path-scoped middleware or host rules.
-- Declared vs. actually served: `expose.mcp` in source is what the graph
-  claims. A `pracht eval` scenario with `"transport": "mcp"` proves what the
-  endpoint answers — it performs a real `initialize` handshake and issues each
-  step as a `tools/call`. When the endpoint has `mcp.auth`, set scenario-level
-  `mcpHeaders.authorization` so the token is sent on the handshake and every
-  later request; do not commit a production token. Run it only against a local
-  throwaway server, and only with `read` steps. If the app ships MCP-exposed capabilities with no
-  such scenario, report the missing proof: an HTTP-only scenario says nothing
-  about whether an MCP host can reach the tool.
+Guard layers. A layer counts only if its code rejects unauthorized callers
+(read it): one that only logs or loads context is no guard, and an unreadable
+one is `unknown`.
 
-## Step 2b: The `/mcp` auth posture
+| Guard | Applies to |
+| --- | --- |
+| Capability's named `middleware` | HTTP, MCP, WebMCP, and `invokeCapability()` |
+| `api.middleware` (manifest) | Capability HTTP endpoints (WebMCP page tools call these) and MCP tool calls; **not** `invokeCapability()` |
+| `agents.mcp.auth` + `expose.mcp.scopes` / `requiredScopes` | MCP only |
+| `agentPolicy: "require"` (or inherited `webBotAuth.policy`) | Capability HTTP (incl. WebMCP) and MCP dispatch, not pages or API routes |
 
-`agents: { mcp: {} }` without `auth` is open; authorization rests entirely on
-each tool's named middleware. Report an exposed tool with no middleware as
-`error`; otherwise `warn` and name the middleware carrying the boundary.
+## Step 3: Exposure vs. intent
 
-With `agents.mcp.auth`, check:
+| Check | Severity |
+| --- | --- |
+| `expose.mcp` but no `agents.mcp` (declared, served by nothing) | `warn` |
+| MCP-reachable tool whose only guard reads a session cookie (MCP rejects cookie-bearing requests, so it authorizes nobody, or everyone if it fails open) | `error` |
+| MCP-reachable tool on an endpoint without `auth`, with no rejecting middleware (named or `api.middleware`) and no `agentPolicy: "require"` | `error`, unless the app documents the tool as public |
+| Exposed capability with no named middleware (other guards present) | `warn`, name the guard carrying the boundary |
+| Private capability with empty `middleware` touching sensitive data (its named middleware is its only seam) | `warn` |
+| WebMCP capability whose effective `agentPolicy` is `"require"` (page calls are unsigned, every call 401s) | `error` |
+| WebMCP capability returning user-generated or third-party content without `expose.webmcp: { untrustedContent: true }` | `warn` |
+| WebMCP output without a bound (`limit`/`maximum`) or likely above ~1.5K | `warn` |
+| Custom `expose.http.path` outside `/api/**` (escapes path-scoped host rules) | `warn` |
+| Standalone `registerWebmcpTools(..., { exposedTo })` (grep): other origins' documents can call the tools | `warn`; integrated capability tools never set it |
+| MCP-exposed capabilities with no `pracht eval` scenario using `"transport": "mcp"` | `info`: served reach is unproven |
 
-- `resource` is canonical HTTPS (loopback HTTP only), has no query, fragment,
-  or non-root trailing slash, and exactly identifies the endpoint. `/` may
-  identify the deployed root; the origin-root identifier is slashless. Aliases,
-  query variants, and trailing slashes must 308 to `resource` before challenge.
-- Every `authorizationServers` issuer is canonical HTTPS without query or
-  fragment. Reject unknown `agents.mcp`/`auth` keys and API-route collisions.
-- `verify` is a module reference under `src/server`, `src/middleware`, or
-  `src/capabilities`, resolves uniquely, and default-exports a function. Inline,
-  missing, ambiguous, or non-callable verifiers are `error`. Its request clone
-  may consume the body without consuming later JSON-RPC dispatch. Overlapping
-  source directories may register the same normalized file more than once;
-  that is one verifier, not ambiguity. A `blocked` inspection reason for an
-  unusable verifier is conclusive because the adapter server entry cannot
-  replace the configured module reference.
-- The verifier binds token audience to `resource`; otherwise tokens for another
-  service authenticate here (`error`). Require `requiredScopes` or per-tool
-  checks of `context.tokenAuth.scopes` (`warn` otherwise). The initial challenge
-  must advertise required scopes; scope tokens follow OAuth's printable-ASCII
-  grammar. `context.tokenAuth` is MCP-only and nested calls cannot replace it.
-- Under base `/app/`, resource includes `/app/mcp` while metadata stays at the
-  origin-root `/.well-known/oauth-protected-resource/app/mcp`; fetch it and its
-  bare alias, ensuring app/static routes cannot shadow either. The bare
-  well-known path is reserved and its CORS-open metadata is expected; flag only
-  sensitive scope names.
-- `CapabilityAuditEvent` records Web Bot Auth `agent`, not `tokenAuth`. Report
-  this as `info`, or `warn` when per-account attribution is required and no
-  middleware/capability forwards the principal to an audit sink.
+`pracht eval` MCP scenarios make real calls: throwaway server, `read` steps,
+test tokens only.
 
-## Step 3: The destructive gate
+## Step 4: MCP OAuth posture (`agents.mcp.auth`)
 
-- `webmcp` on a `destructive` capability is rejected by the framework — if you
-  find it in source, the build is failing.
-- `mcp` on a `destructive` capability is a **served remote tool** only when the
-  manifest sets `agents: { mcp: { destructive: true } }`. Report it as a
-  deliberate widening and check both halves: the opt-in, and a
-  `setCapabilityApprovalStore()` call the running server actually executes
-  (imported by a server entry, a capability module, or applied API/capability
-  middleware — a module nothing imports registers nothing). Opt-in without a store is an `error` in your report: the
-  endpoint refuses to serve at all, and `pracht verify` only warns (its source
-  scan cannot see a registration in a workspace package, so it must not
-  hard-block). Two more preconditions fail the endpoint the same way — a
-  missing `PRACHT_CONFIRMATION_SECRET`, and `mode: "human"` with neither a
-  resolver nor `agents.mcp.auth` — so check all three together.
-  Runtime-backed `/_pracht` reports a verified endpoint-wide failure by marking
-  every MCP exposure `mcp(unserved)`. Graph-only `pracht dev`, `pracht inspect
-  capabilities`, `pracht inspect agents`, and MCP inspection use
-  `mcp(unverified)` when the same missing
-  preconditions may be registered by the adapter server entry they deliberately
-  skip. JSON inspection exposes `mcpEndpoint`, `mcpDestructive`,
-  `mcpRuntimeStatus`, and `mcpUnavailableReasons`; use those fields instead of
-  treating a declared `mcp` transport as proof of reachability.
-  Destructive `expose.mcp` *without* the opt-in is dead exposure: the tool is
-  invisible, and `pracht verify` warns.
-- `PRACHT_CONFIRMATION_SECRET` must be set in the server environment for each
-  deployment target (build environment too on Vercel, since it becomes the
-  bypass token there). Missing → every destructive call answers
-  `403 confirmation_unavailable`.
-- Record the honest limits in the report: the stateless HMAC token is replayable
-  within its TTL (default 120 s), the calling agent can hand the token back to
-  itself, and without Web Bot Auth or
-  `setCapabilityApprovalPrincipalResolver()` both phases run as `"anonymous"`.
-  Flag `confirmation: { singleUse: true }` used as if it were durable — it is a
-  per-instance in-memory cache, lost on restart.
-- If an approval store is registered, confirm its backend supports atomic
-  conditional writes and that all replicas share it: with a store registered, a
-  token whose proposal is unknown is refused, so a per-instance store breaks
-  commits. `createSqlApprovalStore()` over D1/Postgres/Turso qualifies;
-  `createMemoryApprovalStore()` in a deployed multi-replica app does not, and
-  neither does a hand-rolled store over Cloudflare KV.
-- `confirmation: { mode: "human" }` without an end-user principal (a
-  resolver, or `agents.mcp.auth` on MCP) fails the build and every request, and
-  without a store refuses destructive calls — check both exist. Web Bot Auth
-  alone never counts: it names the agent.
+| Check | Severity if not met |
+| --- | --- |
+| `resource` is canonical HTTPS (loopback HTTP only), no query/fragment/non-root trailing slash, and identifies the endpoint (`/app/mcp` under base `/app/`) | `error` |
+| Every `authorizationServers` issuer is canonical HTTPS without query or fragment | `error` |
+| `verify` is a module reference under `src/server`, `src/middleware`, or `src/capabilities` that default-exports a function (inline or missing → `error`; a `blocked` inspection reason here is conclusive) | `error` |
+| The verifier checks token audience against `resource` | `error` |
+| `requiredScopes`, per-tool `expose.mcp.scopes`, or per-capability checks of `context.tokenAuth.scopes` | `warn` |
+| Audit sink keeps `event.tokenAuth.subject`/`clientId` when per-account attribution is required | `warn` |
+| Scope names in the CORS-open metadata reveal nothing sensitive | `info` |
 
-## Step 4: Identity and policy
-
-- `agents.webBotAuth.policy: "require"` gates capability HTTP endpoints only —
-  pages and API routes are not gated. Flag any assumption that it protects
-  pages.
-- `directories` is an allowlist; an empty one means no directory fetching at all
-  (deliberate SSRF protection). Flag a directory origin that is not the agent
-  ecosystem endpoint the app intends to trust.
-- `agentPolicy: "require"` on a capability while `webBotAuth` is unconfigured
-  answers 401 for every caller — a loud misconfiguration, report as `error`.
-- Replay: the verifier does not enforce `nonce` uniqueness, and by default a
-  signature binds only the host. If the identity gates anything and
-  `webBotAuth.requireComponents` lacks `@method` and `@path`, `warn`: a captured
-  signature replays onto any endpoint for `maxLifetimeSeconds` (24 h default).
-- Confirm an audit sink exists (`setCapabilityAuditHook()`,
-  `addCapabilityAuditListener()`, or `onCapabilityAudit`). Grep for all three; `setCapabilityAuditHook`
-  is a single slot, so two calls to it mean one sink is silently dead — report
-  that as a `warn` and point at `addCapabilityAuditListener(name, hook)`. Also
-  flag a computed or non-constant sink name: same-name registration is what
-  makes the call idempotent under dev HMR. A module-scope listener must also
-  register its unsubscribe with `import.meta.hot.dispose()`; otherwise removing
-  the module or renaming the sink leaves the old registration active until the
-  dev server restarts.
-- Know what the trail does **not** cover before treating it as a security
-  record: a cross-origin 403, an unknown-capability 404, and an unknown or
-  unexposed MCP tool name all return *before* dispatch and emit no event. An
-  agent enumerating tool names leaves no trace, so never conclude "nothing
-  tried" from an empty trail — that question belongs to the HTTP access log.
-- To see the surface actually being exercised rather than merely declared, run
-  the app with `pracht dev`, drive the capability, and read the **Agents**
-  section of `/_pracht` (JSON under `agentTraffic` at `/_pracht.json`). It
-  records transport, `via` for nested composition, verified identity, outcome
-  code, and duration — useful for proving a guard actually fires. The page
-  counts verified identities, MCP, and MCP-caused composition as
-  agent-attributed; shows top-level unsigned HTTP, HTTP-caused composition, and
-  client-declared WebMCP markers separately as unverified client dispatches;
-  and hides only `invokeCapability()` work with no served-request provenance
-  behind a first-party toggle. The JSON keeps everything.
-  The traffic buffer outlives app-graph HMR, so retained calls stay visible
-  after the final capability is removed, until the dev server restarts.
-  It is dev-only, and under adapter-owned dev servers (Cloudflare `workerd`)
-  `/_pracht` does not exist at all — a 404 there means the middleware never
-  ran, not that no agent traffic occurred.
-
-## Step 5: The discovery surface
-
-- `llmsTxt` in the vite config: every listed path is a URL the app *invites* an
-  agent to fetch. An auth-gated route missing from `exclude` is a `warn`: the
-  framework cannot tell a gating middleware from a logging one.
-  Capabilities appear there with their effect class; destructive ones are
-  annotated `requires confirmation`.
-- A collection-driven `llmsTxtArtifacts()` (see `/add-content`) is a second
-  generator; compare what each publishes.
-- Routes exporting `markdown` or declaring `markdown: true` serve a Markdown
-  representation to agents. Confirm the Markdown variant is not more permissive
-  than the HTML page (it carries `Vary: Accept`, so it is separately cached).
-  SSG routes with a `markdown` export and no middleware also publish it as
-  `dist/client/<path>.md` (off with `markdownFiles: false`); confirm each
-  file is meant for every visitor.
-- An enabled OpenAPI document (`/openapi.json`, `dist/client/openapi.json`) is
-  public unless the host protects it — check descriptions and examples for
-  internal hostnames or credentials, and that "Try it out" mutation endpoints
-  carry real authentication.
-- `/.well-known/http-message-signatures-directory` and the MCP endpoint path
-  should both be intentional; the MCP endpoint stays active with an empty
-  capability graph.
-- `/.well-known/oauth-protected-resource` (and the RFC 9728 path-suffixed form,
-  e.g. `/.well-known/oauth-protected-resource/mcp`) is served only when
-  `agents.mcp.auth` is configured. Its presence is a *good* signal; its absence
-  next to a live `/mcp` means no MCP host can authenticate to the endpoint.
-
-## Step 6: Did this change widen the surface?
+Probe a local server. When `src/pracht.d.ts` exists, `pracht dev` rewrites the
+generated type files: snapshot them first and restore them after it exits:
 
 ```bash
-pracht plan --json --base origin/main
+tar -cf "${TMPDIR:-/tmp}/pracht-gen.tar" $(ls src/pracht.d.ts src/pracht-routes.ts src/pracht-capabilities.d.ts src/pracht-routes.d.ts 2>/dev/null)
+# after the server exits:
+rm -f src/pracht-routes.ts src/pracht-capabilities.d.ts && tar -xpf "${TMPDIR:-/tmp}/pracht-gen.tar"
 ```
 
-`widensAgentSurface` and the `!` capability lines answer the question a route
-diff cannot: a new exposure, a destructive capability reclassified out of the
-gate, an `agentPolicy` downgraded from `require`, dropped middleware, a
-loosened input schema (dropped `required`, opened `additionalProperties`, raised
-bound), newly enabled `agents.mcp`, newly enabled `agents.mcp.destructive` when
-a declared destructive MCP capability actually exists, OAuth protection
-removed from a still-live MCP endpoint, a removed required scope, or a newly
-trusted authorization server. Enabling the destructive switch in advance,
-with no such tool, is not a widening. The snapshot records the OAuth policy
-separately from the endpoint path, so an unchanged `/mcp` is not evidence that
-the guard stayed the same. Report every widening explicitly, with the
-before/after. A stale snapshot makes this useless — `pracht verify` fails on
-staleness, so trust it only when verify passes.
+Start `pracht dev --port <port>` in the background on a port `lsof -ti
+tcp:<port>` shows free, wait until it answers, and stop it afterwards with
+`lsof -ti tcp:<port> -sTCP:LISTEN | xargs kill` (Step 6 reuses it). No server:
+probes are `unknown`. `<mcp>` is Step 1's `mcp.endpoint` under the base
+(`/mcp`, `/app/mcp`); `<resource-path>` is `auth.resource`'s pathname.
 
-## Step 7: The no-agent-surface case
+```bash
+curl -s -o /dev/null -D - -X POST localhost:<port><mcp> -H 'content-type: application/json' -d '{}'
+# expect 401 + WWW-Authenticate: Bearer … resource_metadata; a 308 to `resource`
+# (local origin is not `resource`, do not follow it) leaves the challenge unknown
+curl -si localhost:<port>/.well-known/oauth-protected-resource<resource-path> | head -20
+# expect 200 JSON naming `resource` and `authorization_servers`
+```
 
-When the app is supposed to have none:
+Without `auth` the metadata path 404s and a served `<mcp>` answers with no
+challenge (open: Step 3 rules).
 
-- Confirm no `capabilities` and no `agents` are registered (pages apps: no
-  `src/capabilities/`, no `_app.config.ts`). That lets the build define the
-  surface away (~15 KB gzip in an example server bundle).
-- Analysis is one-sided: a spread, a regex literal, or otherwise opaque syntax
-  in the manifest leaves the define unset and keeps the runtime in the bundle.
-  Flag manifest constructs that defeat the static read.
-- Confirm `llmsTxt` is off if the app should not advertise itself, and no route
-  sets `markdown: true`.
-- `create-pracht --no-agent-tools` controls *scaffolded developer* tooling
-  (`.mcp.json`, skills), not the deployed agent surface. Do not conflate them.
+## Step 5: The destructive gate
 
-## Step 8: Report
+| Check | Severity |
+| --- | --- |
+| `expose.webmcp` on a destructive capability | The build already fails; report the failing build |
+| Destructive `expose.mcp` without `agents.mcp.destructive` | `warn` (dead exposure, tool invisible) |
+| `agents.mcp.destructive: true` with a destructive MCP tool: report as a deliberate widening, then check all three preconditions below; any missing blocks the whole endpoint | — |
+| 1. A `setCapabilityApprovalStore()` call the running server executes (imported by a server entry, a capability module, or applied middleware; an unimported module registers nothing) | `error` |
+| 2. A confirmation secret at runtime on every deployment target: `PRACHT_CONFIRMATION_SECRET` in the platform environment (`pracht verify` checks only this, never `.env`) or an executed `setCapabilityConfirmationSecret()`. Missing: HTTP answers `403 confirmation_unavailable`, a blocked MCP endpoint a JSON-RPC error | `error` |
+| 3. `confirmation: { mode: "human" }` has an end-user principal: `setCapabilityApprovalPrincipalResolver()` or `agents.mcp.auth` (Web Bot Auth names the agent, not the user) | `error` |
+| Approval store shared by all replicas with atomic conditional writes (`createSqlApprovalStore()` over D1/Postgres/Turso qualifies; `createMemoryApprovalStore()` on multiple replicas or a hand-rolled KV store does not) | `error` |
+| `confirmation: { singleUse: true }` relied on as durable (it is per-instance memory) | `warn` |
 
-| Surface | Item | Reach | Guard | Severity |
+Record as `info`: the stateless token replays within its TTL, the calling agent
+can return it itself, and without Web Bot Auth, a principal resolver, or a
+verified MCP OAuth subject both phases run as `"anonymous"`.
+
+## Step 6: Identity, policy, and audit
+
+| Check | Severity |
+| --- | --- |
+| `agentPolicy: "require"` while `webBotAuth` is unconfigured (401 for every caller) | `error` |
+| Code or docs assuming `webBotAuth.policy: "require"` protects pages or API routes | `warn` |
+| `webBotAuth.directories` origin the app does not intend to trust (empty list = no fetching, deliberate) | `warn` |
+| Identity gates something and `webBotAuth.requireComponents` lacks `@method` and `@path` (a captured signature replays onto any endpoint) | `warn` |
+| No sink: grep `setCapabilityAuditHook`, `addCapabilityAuditListener`, `onCapabilityAudit` | `warn` |
+| Two `setCapabilityAuditHook()` calls (single slot: one is dead) | `warn`, point at `addCapabilityAuditListener(name, hook)` |
+| Listener with a computed name, or module-scope listener without `import.meta.hot.dispose()` | `warn` |
+
+Audit events cover dispatch only (no cross-origin 403, unknown capability, or
+unknown MCP tool): never conclude "nothing tried" from an empty trail. For
+traffic, call a known read capability with test input on the Step 4 server and read `/_pracht.json` →
+`agentTraffic` (last 200; `recorded` > `events.length` means drops; Cloudflare
+`workerd` 404s it).
+
+## Step 7: Discovery surface
+
+| Check | Severity |
+| --- | --- |
+| `llmsTxt` enabled: every listed path is an invitation. After `pracht build`, read the generated `llms.txt`; an auth-gated route not in `exclude` | `warn` |
+| `llms.txt` lists HTTP-exposed capabilities with their effect (destructive marked `requires confirmation`): each listed one is intended | `info` |
+| A collection `llmsTxtArtifacts()` (see `/add-content`) publishes a second index: compare both | `info` |
+| Markdown variants: routes with `markdown: true` in the manifest, a `markdown` export (grep), or a `.md`/collection module (exports it implicitly). Variant reveals more than the HTML page | `error` |
+| Each `.md` file the build wrote under `dist/client` (list them; off with `markdownFiles: false`) is meant for every visitor | `warn` if not |
+| OpenAPI enabled (`/openapi.json`, `dist/client/openapi.json`): public unless the host protects it; internal hostnames or credentials in descriptions | `warn` |
+| `/.well-known/http-message-signatures-directory` and the MCP endpoint path are intentional (the endpoint stays live with an empty capability graph) | `info` |
+
+No build: report generated-file checks as `unknown`.
+
+## Step 8: Did this change widen the surface?
+
+The target is the PR's base branch if the user names one, else the remote
+default branch; never the branch's own upstream:
+
+```bash
+git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main
+git rev-parse --verify --quiet <target-ref>   # no output: "cannot answer"
+pracht plan --json --base <target-ref>
+```
+
+A non-zero `plan` exit means "cannot answer": quote the error.
+
+| Field | Meaning |
+| --- | --- |
+| `baseResolved: null` with `baseStatus` `no-snapshot` / `not-a-repo` | No baseline: report "cannot answer" with the status; do not run `plan --write` |
+| `staleSnapshot: true` | The committed snapshot lags the code; report the comparison as unreliable |
+| `diff.widensAgentSurface` | Headline answer |
+| `diff.capabilityChanges[]` with `severity: "warn"` | New exposure, destructive reclassification, downgraded `agentPolicy`, dropped middleware, loosened input schema |
+| `diff.mcpEndpointChange`, `mcpDestructiveChange`, `mcpAuthenticationChange`, `mcpAuthChanges` | Endpoint enabled, destructive switch, OAuth removed, required scope removed, new trusted issuer |
+
+`plan` misses a removed per-tool `expose.mcp.scopes` and any `api.middleware`
+or `webBotAuth.policy` change: read `git diff <target-ref> -- src` for those
+and re-judge changed guards per Step 2. Report every widening with
+before/after.
+
+## Step 9: The no-agent-surface case
+
+When the app should have none:
+
+- No `capabilities`/`agents` registered (pages: no `src/capabilities/`, no
+  `agents` in `_app.config.ts`), so the build drops the runtime.
+- Flag opaque manifest syntax (a spread, a regex literal): it keeps the runtime.
+- `llmsTxt` off if the app should not advertise itself; no Markdown variants.
+
+## Step 10: Report
+
+| Surface | Item | Reach (reachable / unserved / blocked / unknown) | Guard | Severity |
 | ------- | ---- | ----- | ----- | -------- |
 
-Severities:
-
-- `error` — destructive capability reachable without a configured confirmation
-  secret; `agents.mcp.destructive` with no registered approval store, or with a
-  memory store on a multi-replica deployment; `agentPolicy: "require"` with no
-  `webBotAuth`; capability module unreadable; MCP-exposed capability whose only
-  authorization is a cookie session; approval store on a backend without
-  conditional writes; unguarded `expose.mcp` tool on an endpoint with neither
-  `agents.mcp.auth` nor named middleware; `agents.mcp.auth.verify` that does not
-  bind the token audience to `resource`, or that is an inline function in the
-  manifest.
-- `warn` — auth-gated route advertised in `llms.txt`; `expose.mcp` with no
-  `agents.mcp`; destructive `expose.mcp` with no `agents.mcp.destructive` (dead
-  exposure); exposed capability with no named middleware; unbounded output
-  (no `limit`/`maximum`); no audit sink; a second `setCapabilityAuditHook()`
-  call silently replacing the first; a module-scope listener without HMR
-  disposal; `singleUse` treated as durable;
-  `agents.mcp.auth` with no `requiredScopes` and no per-capability scope check.
-- `info` — exposure that is intentional and guarded, recorded so the reviewer
-  sees the whole surface in one place; framework gaps that are deployment
-  responsibilities (rate limiting, write idempotency, result-size limits).
+Severities come from the Step 3–7 tables. `info` also records intentional,
+guarded exposure and open deployment duties (rate limits, write idempotency).
+List every `unknown` with the evidence that would settle it.
 
 ## Rules
 
-1. Report only — never change exposure, policy, or configuration. Propose the
-   diff and let the owner apply it.
-2. Never call a destructive capability to test it, not even the prepare phase,
-   against anything but a local throwaway environment.
-3. Do not treat client-declared signals as trust: the `webmcp` transport marker
-   is informational, and only MCP dispatch state is trustworthy for
-   attributing nested effects.
-4. Distinguish `pracht dev-mcp` (the development-time stdio server exposing the app
-   *graph* to coding agents) from the deployed `/mcp` endpoint exposing the app's
-   *operations*. They have different threat models.
-5. Pair with `/audit-auth`, `/audit-csrf`, and `/audit-secrets` — this skill
-   owns agent reachability, not general request authorization.
+1. Report only; propose diffs and let the owner apply them.
+2. Never call a destructive capability, not even the prepare phase, outside a
+   local throwaway environment.
+3. The client-declared `webmcp` transport marker is not trust.
+4. `pracht dev-mcp` (stdio, for coding agents) is not the deployed `/mcp`.
+5. General request authorization belongs to `/audit-auth`.
 
 $ARGUMENTS

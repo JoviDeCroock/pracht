@@ -1,6 +1,6 @@
 ---
 name: audit-a11y
-version: 1.1.1
+version: 1.2.1
 description: |
   Run axe-core against every pracht route in a headless browser and report alt
   text, contrast, landmark, focus, and form-label issues by severity.
@@ -16,155 +16,175 @@ allowed-tools:
 
 # Pracht Audit A11y
 
-Static linting cannot prove a route is accessible — many issues only appear
-in the rendered DOM. This skill renders each route in a real browser and
-runs axe-core against the result.
+Renders each route in a real browser and runs axe-core on the result. The
+audit is read-only for the project: the runner, its dependencies, and the raw
+report live in a temp directory, never in `package.json` or the repo.
 
-## Step 1: Boot the app
-
-Prefer the production build/runtime — production HTML is what users actually
-receive. `pracht preview` builds and serves it for **Node and Cloudflare**
-targets. It refuses Vercel targets (it prints guidance and exits nonzero):
-for a Vercel app, run `vercel dev` yourself or point `BASE_URL` at a deployed
-preview instead. Fall back to `pracht dev` only if the user can't build.
-
-Run the server as a managed background process, wait for readiness, and clean
-it up when the audit ends:
-
-```bash
-pracht preview &   # run in the background (use the Bash tool's background mode)
-# wait for readiness before auditing:
-until curl -sf http://localhost:3000 > /dev/null; do sleep 1; done
-```
-
-After Step 5 (or on any failure), kill the background process — do not leave
-a stray server holding the port.
-
-Or, if `BASE_URL` is set, target the deployed app and skip the local server
-entirely.
-
-## Step 2: Install runner
-
-If Playwright is already wired (see `scaffold-e2e`), reuse it. Install the
-axe adapter plus `tsx` (the Step 5 runner — it is not a pracht dependency):
-
-```bash
-pnpm add -D @axe-core/playwright tsx
-```
-
-If Playwright is not wired, scaffold a one-off script using `playwright`
-directly. Prefer Playwright over Puppeteer for consistency with existing
-project tooling.
-
-## Step 3: Enumerate routes
+Baseline (`client.accessibleNavigation`, default `true`): on `hydration:
+"full"` routes, a client navigation to a new pathname moves focus (to
+`[autofocus]` or the page top, unless the app moved it) and announces the
+title, first heading, or path. Everything else is the app's own markup.
 
 MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `doctor`, and `verify` tools to the CLI.
 
+## Step 1: Enumerate routes
+
 ```bash
-pracht inspect routes --json
+pracht inspect routes --json   # routes[].path/render/hydrationEffective, trailingSlash, notFound
+grep -n "base\|accessibleNavigation" vite.config.ts
 ```
 
-Prerequisite: `pracht inspect` needs a vite config with the pracht plugin
-wired up.
+Build the concrete URL list:
 
-For dynamic-segment routes, ask the user once for example params (or skip
-with a note in the report).
+| Route shape | URL |
+| --- | --- |
+| Static path | Vite `base` (without trailing `/`) + path |
+| `:param` or `*` segment | Ask the user once for example values; if they decline, record the route as skipped |
+| `trailingSlash: "always"` | Append `/` to every non-root path; `"never"`: strip it |
+| Behind auth | Needs a logged-in state (Step 3 `STORAGE_STATE`); without one, record as skipped |
 
-## Step 4: Generate the audit script
+Also audit one unknown URL (`/__a11y-missing`) to cover the not-found page.
 
-`scripts/audit-a11y.ts`:
+## Step 2: Serve the production build
 
-```ts
-import { chromium } from "playwright";
+| Adapter | Command (background) |
+| --- | --- |
+| Node, Cloudflare, static | `env PORT=$PORT pracht preview` |
+| Netlify | `pracht build && netlify dev --port $PORT` |
+| Vercel, or a `BASE_URL` from the user | None: audit the user's deployed (preview) URL and skip the server steps |
+
+```bash
+PORT=4173; while lsof -ti tcp:$PORT > /dev/null; do PORT=$((PORT + 1)); done; echo "PORT=$PORT"
+nohup env PORT=$PORT pracht preview > /tmp/pracht-a11y-server.log 2>&1 & # Netlify: table command
+for i in $(seq 120); do
+  curl -s -m 2 -o /dev/null http://localhost:$PORT/ && break
+  kill -0 $! 2> /dev/null || break
+  sleep 1
+done
+curl -s -m 2 -o /dev/null http://localhost:$PORT/ || { echo "server not ready"; tail -40 /tmp/pracht-a11y-server.log; }
+```
+
+The port was free, so what answers is this server. "server not ready": report
+the log and stop.
+
+## Step 3: Prepare the runner (temp dir)
+
+```bash
+mkdir -p /tmp/pracht-a11y && chmod 700 /tmp/pracht-a11y && cd /tmp/pracht-a11y
+[ -f package.json ] || npm init -y > /dev/null
+npm i --silent playwright @axe-core/playwright
+npx playwright install chromium   # no-op when already cached
+```
+
+Write `/tmp/pracht-a11y/audit.mjs`:
+
+```js
 import AxeBuilder from "@axe-core/playwright";
+import { chromium } from "playwright";
+import { writeFileSync } from "node:fs";
 
-const BASE = process.env.BASE_URL ?? "http://localhost:3000";
-const ROUTES: string[] = [/* injected from pracht inspect routes */];
+const BASE = process.env.BASE_URL.replace(/\/$/, "");
+const ROUTES = JSON.parse(process.env.ROUTES); // Step 1 paths, base included
+const audited = [];
+const skipped = [];
 
 const browser = await chromium.launch();
-const context = await browser.newContext();
-const page = await context.newPage();
-
-const results = [];
-for (const path of ROUTES) {
-  await page.goto(`${BASE}${path}`, { waitUntil: "networkidle" });
-  const axe = await new AxeBuilder({ page })
-    .withTags(["wcag2a", "wcag2aa", "wcag21aa", "best-practice"])
-    .analyze();
-  results.push({ path, violations: axe.violations });
+try {
+  const context = await browser.newContext({ storageState: process.env.STORAGE_STATE });
+  const page = await context.newPage();
+  for (const path of ROUTES) {
+    try {
+      const response = await page.goto(BASE + path, { waitUntil: "load" });
+      const idle = await page.waitForLoadState("networkidle", { timeout: 5000 }).then(() => true, () => false);
+      const want = new URL(BASE + path);
+      const got = new URL(page.url());
+      const status = response?.status() ?? 0;
+      if (got.origin + got.pathname !== want.origin + want.pathname) {
+        skipped.push({ path, reason: `redirected to ${got.href}` });
+      } else if (status >= 400 && !path.endsWith("/__a11y-missing")) {
+        skipped.push({ path, reason: `HTTP ${status}` });
+      } else {
+        const { violations } = await new AxeBuilder({ page })
+          .withTags(["wcag2a", "wcag2aa", "wcag21aa", "best-practice"])
+          .analyze();
+        audited.push({ path, status, idle, violations });
+      }
+    } catch (error) {
+      skipped.push({ path, reason: String(error).split("\n")[0] });
+    }
+  }
+} finally {
+  await browser.close();
 }
-
-await browser.close();
-console.log(JSON.stringify(results, null, 2));
+const out = process.env.OUT ?? `report-${Date.now()}.json`;
+writeFileSync(out, JSON.stringify({ audited, skipped }, null, 2));
+console.log(`${audited.length} audited, ${skipped.length} skipped → /tmp/pracht-a11y/${out}`);
 ```
 
-## Step 5: Run and aggregate
+For routes behind auth, ask the user to log in once in a recorded browser,
+then add `STORAGE_STATE=/tmp/pracht-a11y/auth.json` to the run:
 
 ```bash
-pnpm exec tsx scripts/audit-a11y.ts > a11y-report.json
+cd /tmp/pracht-a11y && npx playwright codegen --save-storage auth.json http://localhost:$PORT/login
 ```
 
-Then stop the background server from Step 1.
+## Step 4: Run, then clean up
 
-Aggregate by:
+```bash
+cd /tmp/pracht-a11y && BASE_URL=http://localhost:$PORT ROUTES='["/","/about","/__a11y-missing"]' node audit.mjs
+lsof -ti tcp:$PORT | xargs kill; rm -f /tmp/pracht-a11y/auth.json
+```
 
-- **Per-route summary**: violation count, worst severity.
-- **Per-rule summary**: which rule fires most across the app — usually
-  reveals a single component (header, footer, form) that authors every page.
+Use Step 2's port or the user's `BASE_URL` (then nothing to kill). Clean up on
+every path, even when the runner fails; keep a user-supplied `STORAGE_STATE`.
 
-## Step 6: Report
+## Step 5: Report
 
-Report findings with a primary severity of `error` / `warn` / `info`,
-mapping axe impacts: critical + serious → `error`, moderate → `warn`,
-minor → `info`. Keep the raw axe impact as a secondary column.
+Severity: axe `critical`/`serious` → `error`, `moderate` → `warn`, `minor` →
+`info`; keep the axe impact as a secondary column. Group by rule first: one
+rule across many routes usually points at one shared component. List entries
+with `idle: false` under Coverage as scanned before the page settled.
 
 ```
-## Per-route summary
+## Coverage
+Audited 12 of 14 URLs. Skipped: /account (redirected to /login), /blog/:slug (no example given).
 
-| Route       | Critical | Serious | Moderate | Minor |
-| ----------- | -------- | ------- | -------- | ----- |
-| /           | 0        | 1       | 2        | 0     |
+## By rule
+| Severity | axe impact | Rule | Count | Routes | Likely source |
+| --- | --- | --- | --- | --- | --- |
+| error | serious | color-contrast | 12 | 8 | src/components/Button.tsx |
+| error | critical | image-alt | 5 | 3 | <img> in src/shells/marketing.tsx |
 
-## Per-rule summary (top offenders)
-
-- `color-contrast` — 12 violations across 8 routes
-  → Likely source: shared Button component (src/components/Button.tsx)
-- `image-alt` — 5 violations across 3 routes
-  → Likely source: <img> in shells/marketing.tsx
+## By route
+| Route | error | warn | info |
+| --- | --- | --- | --- |
+| / | 1 | 2 | 0 |
 
 ## Detail
-
-[per-route violations with selectors and help URLs]
+[per route: rule, selector, axe help URL]
 ```
 
-## Step 7: Targeted fixes
+Locate each likely source by grepping `src/` for the selector's classes or
+text. For the top three rules, include a proposed fix in the report
+(do not edit files):
 
-For the top 3 issues, propose concrete patches:
+| Rule | Proposal |
+| --- | --- |
+| `color-contrast` | A passing pair from the existing CSS variables |
+| `image-alt` | A description, or `alt=""` if decorative |
+| `landmark-one-main` | Shells render exactly one `<main>` |
+| `label` | A `<label>` by `for`/`id` or wrapping |
 
-- `color-contrast` → suggest tokenized color pairs from existing CSS vars.
-- `image-alt` → list every `<img>` missing `alt` and propose either a
-  description or `alt=""` (decorative).
-- `landmark-one-main` → confirm shells render exactly one `<main>` element.
-- `label` → list inputs without associated `<label>` and propose
-  `htmlFor`/`for` or wrapping pattern.
+If `vite.config.ts` sets `client: { accessibleNavigation: false }`, add a
+`warn` that the app must move focus and announce page changes itself, and
+check `src/` for code that does.
 
 ## Rules
 
-1. Run against the production build/runtime if at all possible — minified production
-   markup is what real users hit.
-2. axe with WCAG 2.1 AA + best-practice tags is the default; ask before
-   downgrading.
-3. Aggregate by rule before per-route — the same component is usually
-   responsible for most violations.
-4. Do not auto-fix. Suggest, then let the user review per component.
-5. For SPA routes that need interaction before content appears, ask the user
-   for a setup hook (e.g., a script that logs in and lands on the dashboard).
-6. Always clean up background servers you started, even when the audit fails
-   partway.
-7. axe sees one page at a time, not what happens between pages. The client
-   router moves focus to the new page and announces its title or first `<h1>`
-   after each navigation. If `vite.config.ts` sets
-   `client: { accessibleNavigation: false }`, report that the app must do both
-   itself, and check that it does.
+1. Audit the production build unless the user cannot build (then `pracht
+   dev`); say which was used.
+2. WCAG 2.1 AA + best-practice tags by default; ask before narrowing.
+3. A redirected, error-status, or failed URL is "skipped", never credited
+   with the page it landed on.
 
 $ARGUMENTS

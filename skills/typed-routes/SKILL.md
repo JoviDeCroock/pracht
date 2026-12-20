@@ -1,6 +1,6 @@
 ---
 name: typed-routes
-version: 1.3.1
+version: 1.4.2
 description: |
   Generate typed route helpers with `pracht typegen` and replace hard-coded
   hrefs and `navigate()` paths with route-id links.
@@ -18,20 +18,25 @@ allowed-tools:
 
 # Pracht Typed Routes
 
-Use this workflow to keep route ids, params, links, and navigation type-safe.
+Commands are shown for pnpm; use the manager the lockfile names.
 
 ## Step 1: Inspect the resolved graph
 
-The resolved app graph is the source of truth — not a manual glob of `src/`.
-
-MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `generate_*`, `doctor`, and `verify` tools to the CLI.
+MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `generate_*`,
+`doctor`, and `verify` tools.
 
 ```bash
 pracht inspect routes --json
 ```
 
-Check every route has a stable id. Explicit `id` fields are preferred for routes
-that app code links to, because fallback ids change when paths change.
+Any route without an explicit `id` gets one derived from its path (`/` →
+`index`, `/blog/:slug` → `blog-slug`, `/*` → `splat`), so it changes when the
+path does.
+
+| Router (`mode` in the JSON) | Ids |
+| --- | --- |
+| `manifest` | add an explicit `id` to every route app code links to |
+| `pages` | keep the derived ids — explicit ids need ejecting to a manifest |
 
 ```ts
 route("/products/:id", () => import("./routes/products/[id].tsx"), {
@@ -40,50 +45,47 @@ route("/products/:id", () => import("./routes/products/[id].tsx"), {
 });
 ```
 
-Any route without an explicit `id` — manifest apps included, not just
-pages-router apps — gets a fallback id derived from the route path (`/` →
-`index`, `/blog/:slug` → `blog-slug`, `/*` → `splat`).
-
 ## Step 2: Generate route types and helpers
-
-New `create-pracht` apps generate types after installation and before their
-`dev` and `typecheck` scripts. For an existing app, run:
 
 ```bash
 pracht typegen
 ```
 
-This writes:
+This writes (paths move if the project passes `--out`, `--runtime-out`, or
+`--capabilities-out` in its scripts — reuse those flags everywhere below):
 
 - `src/pracht.d.ts` — module augmentation for route ids, params, loader data
   types, and API route request/response types (consumed by `apiFetch()`).
 - `src/pracht-routes.ts` — runtime `href()` helper backed by the same route map.
-- `src/pracht-capabilities.d.ts` — only when the app registers capabilities:
-  input/output types from the capability schemas, so `invokeCapability()`,
-  `callCapability()`, and `<Form capability>`'s `onCapabilityResult` infer
-  types from the capability name.
+- `src/pracht-capabilities.d.ts` — once the app registers capabilities (kept,
+  emptied, after the last one is removed): typed `invokeCapability()`,
+  `callCapability()`, and `<Form capability>` results.
 
-Earlier versions wrote the declaration to `src/pracht-routes.d.ts`; typegen
-removes that stale file automatically (TypeScript silently ignored it next to
-the same-named `.ts` helper).
+`pracht dev` refreshes them when routes change, at the default paths only
+(with custom flags, rerun the project's typegen script). Never hand-edit them.
 
-Do not hand-edit generated files. If they are stale, update the route graph and
-run typegen again — or rely on `pracht dev`, which refreshes them when route
-files are added, removed, or renamed and when the route manifest or an imported
-definition module changes. The dev banner prompts for the initial typegen run
-when `src/pracht.d.ts` does not exist. New starters regenerate types as part of
-`typecheck`, including on a clean CI checkout. To check that committed generated
-files match the graph without rewriting them, run:
+Existing app (not scaffolded by a current `create-pracht`) — make the types
+reach both programs and CI:
 
-```bash
-pracht typegen --check
-```
-
-The check compares declarations, not bytes, so generated files reformatted by
-the project's formatter still read as up to date and regenerating leaves them
-formatted. Do not add them to a formatter ignore list on that account.
+| Check | Fix |
+| --- | --- |
+| `pracht doctor --json` warns `tsconfig.client.json does not include src/pracht.d.ts` | add `"src/**/*.d.ts"` to that tsconfig's `include` (without it `<Link route>` accepts any string and `useRouteData()` is `unknown`) |
+| every other tsconfig that checks `src/` includes `src/**/*.d.ts` | same |
+| `typecheck` script does not run typegen | prefix it with `pracht typegen && ` and do the same for `dev`, or commit the generated files and run `pracht typegen --check` in CI |
 
 ## Step 3: Replace string navigation where it matters
+
+Find candidates and map each literal path to a route id from the Step 1 JSON
+(match `path`, fill `params` from the dynamic segments):
+
+```bash
+rg -n 'href="/|href=\{`/|navigate\(["`]/' src/
+```
+
+Leave untouched: `/api/…` paths (use `apiFetch()`), files under `public/`,
+external or user-provided URLs, any path that matches no route, and
+`redirect("/…")` — `redirect()` adds the deploy base itself, so never pass it
+`href()` output (under `base: "/app/"` that yields `/app/app/…`).
 
 ### Components
 
@@ -106,19 +108,16 @@ export function ProductLink({ id }: { id: string }) {
 }
 ```
 
-`<Link>` renders a normal `<a>` and the client router intercepts it like any
-same-origin anchor. It also accepts navigation-behavior props:
-`prefetch="none" | "hover" | "intent" | "viewport" | "render"` (per-link
-prefetch strategy, default `"intent"`), `preserveScroll` (keep the scroll
-position), and `viewTransition` (animate the navigation with the View Transitions API
-where supported). Set `speculate={false}` on links that browser speculation
-rules must not prefetch or prerender. Because it is independent of the JS
-`prefetch` strategy, use both `speculate={false}` and `prefetch="none"` for GET
-links with side effects. There is also an imperative
-`prefetch()` export and a `useNavigation()` hook for pending
-navigation/submission state.
+`<Link>` renders a normal `<a>`. Carry over any `prefetch`, `preserveScroll`,
+`viewTransition`, or `speculate` props the old link had. A GET link with side
+effects gets both `speculate={false}` and `prefetch="none"`. Components in
+`src/islands/` have no router on `islands` routes (`<Link route>` throws,
+`useNavigate()` does nothing): use `<a href={href(…)}>` from below.
 
 ### Outside components
+
+Import `href` from the generated `src/pracht-routes.ts`, with a path relative
+to the current file:
 
 ```ts
 import { href } from "./pracht-routes";
@@ -147,23 +146,18 @@ export function Component() {
 }
 ```
 
-Prefer this over `useRouteData<typeof loader>()` when typegen runs; keep the
-generic form for projects that do not generate route types. Routes without a
-loader type their data as `undefined`. The id must be the active route: a
-mismatch throws (with a descriptive message in dev), so a shell or island that
-needs another route's data must receive it as props instead.
-
-Shell loaders register the same way: `useShellData("app")` types the result
-from the `app` shell's `loader` for every shell a route renders under. It is
-typed `| undefined` because the shell can render without its data (the SPA
-loading state), and naming a shell the active route does not use throws.
+Routes without a loader type their data as `undefined`; Markdown and other
+non-JS/TS route files without a separate loader as `unknown`. The id must be the active route (a mismatch
+throws), so a shell or island needing another route's data takes it as props.
+`useShellData("app")` works the same for shell loaders and is `| undefined`.
 
 ### Search params
 
-A route that reads its query string should export a `search` schema (any
-Standard Schema validator) instead of parsing `url.searchParams` by hand.
-Typegen then types `search` on `<Link>`, `navigate()`, and `href()` from the
-schema's input, and `useSearch(routeId)` returns its output:
+A route that reads its query string should export a `search` schema instead
+of parsing `url.searchParams` by hand. Use the Standard Schema validator the
+project already depends on (Zod, Valibot, ArkType); add one only with the
+user's approval. Typegen then types `search` on `<Link>`, `navigate()`, and
+`href()` from the schema's input, and `useSearch(routeId)` returns its output:
 
 ```tsx
 import { Link, useSearch, type LoaderArgs, type SearchArgs } from "@pracht/core";
@@ -187,10 +181,13 @@ export function Component() {
 - Values arrive as strings (arrays for repeated keys): coerce with
   `z.coerce.*`, and give optional params defaults so the bare URL is valid. A
   key that may repeat is a plain string when it appears once — accept both.
-- A rejected query answers 400 and renders the route's `ErrorBoundary` with
-  `error.issues`; client navigation does the same.
-- SSG/ISG routes are prerendered with an empty query, so the schema must
-  accept one; loaders there only ever see the defaults.
+- `ssr`: a rejected query answers 400 and renders the route's `ErrorBoundary`
+  with `error.issues`; client navigation does the same.
+- `ssg`/`isg`: the build renders with an empty query, so the schema must
+  accept one and the loader sees only the defaults. On `full` hydration routes
+  the visitor's query is parsed after hydration (`useSearch()` updates; a rejected one swaps in the
+  `ErrorBoundary` on a 200 page). Data that depends on the query belongs on
+  an `ssr` route.
 - Keep `useSearchParams()` for raw access; it is unchanged.
 
 ### API routes
@@ -205,9 +202,8 @@ import { apiFetch } from "@pracht/core";
 const item = await apiFetch("/api/items/:id", { params: { id: "42" } });
 ```
 
-See <https://pracht.resynapse.dev/docs/api-validation> for `defineApi()` and validation error handling.
-Typegen discovers API route files without importing them, so it is safe for
-route modules that initialize runtime-only services at module scope.
+See <https://pracht.resynapse.dev/docs/api-validation> for `defineApi()` and
+validation error handling.
 
 Query and params values cross the wire as strings — write schemas that accept
 string input (`z.coerce.number()`, not `z.number()`); `apiFetch()` rejects
@@ -217,20 +213,9 @@ typed payloads with `json(value, { status })`.
 
 ## Step 4: Param and search rules
 
-Generated param types accept `RouteParamInput = string | number | boolean`
-(values are stringified into the path), so:
-
-- `:id` requires `params: { id: RouteParamInput }` — a `string` is typical,
-  but `number`/`boolean` also typecheck.
-- `*` requires `params: { "*": RouteParamInput }`.
-- `:path*` requires `params: { path: RouteParamInput }`.
-- Routes with no dynamic segments should omit `params`.
-- Missing and extra params should fail at typecheck time.
-- `search` is typed by the route module's `search` schema input when it
-  exports one: unknown keys and wrong value types fail, keys whose input
-  cannot come from a string (`z.number()`) fail, and a required key makes
-  `search` itself required. Routes without a schema accept `string`,
-  `URLSearchParams`, or an object of primitive values/arrays.
+Missing or extra params fail typecheck, and so do unknown or wrongly typed
+`search` keys on routes that export a `search` schema. `*` is `params: { "*": … }`, `:path*` is `params: { path: … }`, and
+routes without dynamic segments omit `params`.
 
 ## Step 5: Verify
 
@@ -238,22 +223,24 @@ Run at least:
 
 ```bash
 pracht typegen --check
-pnpm typecheck
 pracht verify --json
 ```
 
-If navigation changed, add or update Playwright coverage for both the rendered
-anchor `href` and client-side navigation without a full page reload.
+Then the project's `typecheck` script (else `tsc --noEmit -p <each tsconfig>`).
+
+Prove typing is live: add `<Link route="__not_a_route__" />` to a client
+component and typecheck the client program alone
+(`tsc --noEmit -p tsconfig.client.json`, or the checker the script uses, such
+as `tsrs`). It must
+fail naming `__not_a_route__`; if it passes, the Step 2 tsconfig fix is
+missing. Remove the probe, rerun the typecheck, and confirm
+`rg -n '__not_a_route__' src/` prints nothing.
 
 ## Rules
 
-1. Always start from `pracht inspect routes --json` or `pracht typegen`; do not
-   infer the full route map from files by hand.
-2. Prefer adding explicit ids before converting links for important routes.
-3. Never edit `src/pracht.d.ts` or `src/pracht-routes.ts` manually.
-4. Keep plain `<a href="...">` where a URL is genuinely external, opaque, or
-   user-provided.
-5. After adding/removing/renaming routes, run `pracht typegen` and include the
-   generated file changes in the same commit.
+1. Start from `pracht inspect routes --json`; never infer the route map from
+   files.
+2. After adding, removing, or renaming routes, run `pracht typegen` and keep
+   the generated changes with the route change.
 
 $ARGUMENTS

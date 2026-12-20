@@ -1,11 +1,12 @@
 ---
 name: pracht-debug
-version: 1.7.0
+version: 1.8.1
 description: |
-  Debug a pracht app root cause first: route matching, loader and API errors,
-  rendering and hydration, middleware, HMR, and build failures.
-  Use for "debug this", "why is this broken", "blank page", "hydration
-  mismatch", "404 on my route", or any unexpected pracht behavior.
+  Root-cause debugging for pracht apps: route matching (manifest and pages
+  router), loader and API errors, rendering and hydration, middleware, HMR,
+  and build or prerender failures. Use for "debug this pracht route", "pracht
+  page is blank", "hydration mismatch", "404 on my route", "loader not
+  running", "middleware not applied", "pracht build fails".
 allowed-tools:
   - Bash
   - Read
@@ -18,205 +19,169 @@ allowed-tools:
 
 # Pracht Debug
 
-**Iron law: no fixes without root-cause investigation first.** Read the
-relevant source before diagnosing, start from the most likely cause for the
-symptom rather than a full audit, and when you find the root cause explain
-*why* it breaks. After fixing, prove the fix — run the test, check the dev
-server. Never say "this should fix it."
+**Iron law: no fix without a root cause.** Reproduce the symptom, read the
+relevant source, explain *why* it breaks, fix it, then run the "Prove the
+fix" block. Never say "this should fix it."
 
-## Instruments
-
-Reach for these before deep manual inspection:
-
-| Tool | Use |
-| ---- | --- |
-| `pracht verify` (`--changed` to scope to git-changed files) | Fast confidence check |
-| `pracht doctor` | Broader broken wiring or missing files |
-| `pracht docs <topic>` / `pracht docs --search <query>` | Docs bundled with the installed CLI — check documented behavior before calling it a bug. Older CLIs lack the command; read https://pracht.resynapse.dev/llms.txt instead |
-| `pracht explain /path --json` | Match a concrete path and compare document, navigation and revalidation behaviour |
-| `pracht inspect routes\|api\|build --json` | The resolved graph — never reconstruct it from source |
-| `GET /_pracht` (JSON at `/_pracht.json`) | Same graph from a running dev server, no CLI needed |
-| MCP `get_runtime_diagnostics({ url })` | Recent server request errors and capability traffic, without a WebMCP browser; use the loopback dev URL including its base |
-| `Server-Timing` on dev SSR responses | `mw` / `loader` / `render` durations in ms — which phase is slow |
-| `pracht_*` WebMCP page tools in the open tab | Tab-scoped view from an agent-driven browser: `pracht_route`, `pracht_loader_data`, `pracht_islands`, `pracht_last_error`, `pracht_page_tools` |
-
-`pracht inspect` needs the pracht plugin in the vite config; `inspect build`
-needs a prior `pracht build`. Under a Vite deploy base, prefix `/_pracht` with
-that base (links from the devtools and dev-404 pages already do).
+## Step 0: Context
 
 MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `doctor`, and `verify` tools to the CLI.
 
-For a server failure, request the failing route before calling
-`get_runtime_diagnostics({ url: "http://localhost:3000/" })`. It returns retained
-errors with route/phase/file/stack and recent capability traffic, even when the
-graph cannot load. Retry the route after fixing it; old events stay until
-evicted or dev restarts. It does not capture browser errors or console logs.
-Adapter-owned dev servers such as Cloudflare use their platform's logs instead.
+```bash
+pracht inspect routes --json   # "mode": "manifest" | "pages", plus every route's path, file, render, hydration, middleware
+pracht inspect build --json    # build.adapterTarget; css/js manifests are empty until `pracht build`
+```
 
-When you are driving a browser against `pracht dev` with a WebMCP-compatible
-test harness or host, ask the tab before reading logs: every dev document registers read-only
-`pracht_*` page tools with `document.modelContext`. `pracht_route` gives the
-matched route, files, render/hydration mode, and middleware; `pracht_loader_data`
-the data the page holds now (`{ path: "a.0.b" }` narrows it; islands/none routes
-answer with the route-state request to make instead); `pracht_islands` each
-island's file, strategy, props, and hydration status; `pracht_last_error` the
-structured server error behind an overlay or `ErrorBoundary` plus recent client
-errors; `pracht_page_tools` the app's active WebMCP tools on the route. All
-resolve to `{ ok, data }` / `{ ok: false, error }` envelopes and follow client
-navigation.
+`pracht dev` serves port 3000 unless `--port` or `$PORT` is set. Under a Vite
+`base`, prefix curl URLs with it; `pracht explain` takes the base-free path.
 
-## Checklist
+## Instruments
 
-Work in order; stop at the root cause.
+| Tool | Answers |
+| ---- | ------- |
+| `pracht explain /path --json` | Which route a concrete URL matches and how it loads and navigates |
+| `pracht doctor --json` / `pracht verify --json` (`verify --changed` while iterating) | Broken wiring, missing modules, framework checks |
+| `pracht docs --search <query>` | Documented behavior in the installed version — check before calling something a bug |
+| `curl http://localhost:3000/_pracht.json` | The resolved graph from a running dev server |
+| MCP `get_runtime_diagnostics({ url: "http://localhost:3000/" })` | Retained server errors with route, phase, file, and stack; request the failing URL first. Not for browser errors or adapter-owned dev servers (Cloudflare: use `wrangler` logs) |
+| `Server-Timing` on dev SSR responses | `mw` / `loader` / `render` ms — which phase is slow |
+| `curl -H 'x-pracht-route-state-request: 1' http://localhost:3000/path` | The loader JSON a client navigation receives (serverful targets) |
+| `<script id="pracht-state" type="application/json">` in the HTML | The hydration state of a full-hydration page |
+| `pracht_route`, `pracht_loader_data`, `pracht_islands`, `pracht_last_error`, `pracht_page_tools` | Dev-only WebMCP page tools in an agent-driven browser tab (registered unless `pracht({ devPageTools: false })`) |
 
-### 1. Route matching
+## Symptom → first check
 
-- `pracht inspect routes --json` (or `curl http://localhost:3000/_pracht.json`; `pracht dev` serves port 3000 unless `--port` or `$PORT` is set)
-  for the resolved wiring; `pracht doctor` if a route may be missing, miswired,
-  or pointing at a missing module.
-- Is the route in `src/routes.ts` with the right path? The manifest uses
-  relative paths like `"./routes/home.tsx"` — check for typos.
-- Dynamic segments: `route("/users/:id", ...)` in the manifest, `[id].ts` in
-  filenames.
-- Wrong page renders: manifest routes match in declaration order, first match
-  wins. Look for the dev-server warning `Route "..." can never match: the
-  earlier route "..." matches every URL it does` and move the specific route up.
-- If needed, grep the route path across the manifest and check
-  `matchAppRoute()`.
+| Symptom | Go to |
+| ------- | ----- |
+| 404 on a URL that should exist | §1, then §4 "404" |
+| Wrong page renders | §1 |
+| `<Link route>` / `href()` type error, `Unknown pracht route id` | §2 |
+| 500, error overlay, loader data missing or wrong | §3 |
+| Blank page, hydration banner, hooks return defaults on the server | §4 |
+| Auth or redirect not applied | §5 |
+| `/api/*` 404 or 405 | §6 |
+| Edit not picked up in dev | §7 |
+| `pracht build` fails or prod differs from dev | §8 |
 
-### 2. Typed routes and links
+## 1. Route matching
 
-- A `<Link route="...">`, `href("...")`, or route-object `useNavigate()` that
-  fails to typecheck usually means stale generated files: `pracht typegen
-  --check`.
-- Confirm the route id exists in `pracht inspect routes --json`. Fallback ids
-  get renamed by path changes.
-- `src/pracht.d.ts` carries the inferred params. `:id`, `*`, and `:path*` are
-  required; extra params should fail at typecheck time.
-- Runtime `Unknown pracht route id "..."`: dev appends `Did you mean "..."?`
-  plus the registered ids (production tree-shakes that and throws bare). Check
-  the typo first, then that `pracht typegen` ran and the component renders
+Run `pracht explain /the/path --json` first.
+
+| `mode` | Where routes come from | Order |
+| ------ | ---------------------- | ----- |
+| `manifest` | `route()` / `group()` in `src/routes.ts`; module paths like `"./routes/home.tsx"` are relative to it | Declaration order, first match wins. The dev warning `Route "..." can never match: the earlier route "..." matches every URL it does` means move the specific route up |
+| `pages` | Files under `pagesDir`: `[id].tsx` → `:id`, `[...path].tsx` → `*` | Static before dynamic before catch-all. `_`-prefixed files and directories and `*.test.*` never become routes |
+
+- No match: fix the path or file, then `pracht doctor --json` for a module
+  that does not resolve.
+- Matched but still 404: the 404 came from the route — see §4 "404".
+
+## 2. Typed routes and links
+
+- Type errors on `<Link route>`, `href()`, or `navigate({ route })`: run
+  `pracht typegen --check`; regenerate with `pracht typegen` if stale.
+- Confirm the id in `pracht inspect routes --json`; fallback ids change when
+  the path changes. `:id`, `*`, and `:path*` params are required.
+- Runtime `Unknown pracht route id "..."`: dev appends `Did you mean "..."?`;
+  production throws it bare. Check the typo, then that the component renders
   inside the pracht route tree.
-- For unexpected URLs, reproduce with `href(routeId, options)` and compare
-  against the route's resolved path and params.
 
-### 3. Loader / API errors
+## 3. Loader and API errors
 
-- On slow pages, read `Server-Timing` before reading code.
-- Loaders must return serializable data — no functions, no circular refs. A
-  `Date` arrives as a string unless `pracht({ client: { richData: true } })` is
-  set; with it, an unsupported value fails with an error naming its path.
-- API handlers must return `Response` objects, and a default export must branch
-  on `request.method`.
-- Look for unhandled rejections or thrown errors.
-- `LoaderArgs` destructuring must match what the framework provides:
-  `{ request, params, context, signal, url, route }`.
+- Request the URL, then read `get_runtime_diagnostics` or the terminal: the
+  error names route, phase, and file.
+- Loader data must be serializable (no functions, no cycles). A `Date`
+  arrives as a string unless `pracht({ client: { richData: true } })` is set;
+  with it, an unsupported value fails with an error naming its path.
+- Loader args are `{ request, params, context, signal, url, route, pathname,
+  search, root, waitUntil }`; `search` is the parsed `search` export's output,
+  or the raw query record without one.
+- Plain API handlers return a `Response`; `defineApi()` handlers may return a
+  JSON value.
+- Slow page: read `Server-Timing` before the code.
 
-### 4. Rendering
+## 4. Rendering
 
-- **Blank page** — check whether the route is `render: "spa"` (no SSR content
-  expected) rather than `"ssr"`.
-- **Hydration mismatch** — dev shows a fixed red banner listing each mismatched
-  component (via Preact's `options.__m` hook). Compare server HTML against
-  client output. Usual causes: date/time differences, browser-only APIs during
-  SSR (`window`, `document`, `localStorage`), conditional rendering on client
-  state — or, on Preact 10, a suspending boundary resolving to zero or multiple
-  DOM nodes. Preact 11 supports those boundary shapes, so pracht skips that
-  legacy diagnostic there. Another cause is two copies of `@pracht/core` in
-  the SSR module graph. The tell for
-  that last one: in the server-rendered HTML of *every* page, `useLocation()`
-  returns `/`, `useParams()` returns `{}`, and `useRouteData()` returns
-  `undefined`, while the hydrated client is correct — provider and hooks hold
-  different `createContext()` objects. The plugin prevents it by keeping
-  `@pracht/*` in `ssr.noExternal`; listing a `@pracht/*` package in
-  `ssr.external` overrides that and brings the split back.
-- **Missing shell** — an unregistered shell name throws at manifest resolution
-  (`Unknown shell "..." for route "...". Did you mean "..."? Registered shells:
-  ...`) and appears in the dev error overlay as soon as the manifest loads.
-  Check `defineApp({ shells })` and the route/group assignment.
-- **404** — usually step 1, but a 404 on a URL you *do* expect means the loader
-  threw `notFound()`, not that matching failed. In `pracht dev`, unmatched
-  navigations render a dev-only 404 listing every registered route and its
-  render mode (also printed at dev-server startup, also in `pracht inspect
-  routes`). Apps declaring `defineApp({ notFound })` render their own 404 page
-  in dev and production alike, so that table is not shown — read `pracht
-  inspect routes` directly.
+| Symptom | Cause and check |
+| ------- | --------------- |
+| Blank page | Route is `render: "spa"` (no SSR content by design) or the client threw — check the browser console and `pracht_last_error` |
+| Hydration banner (dev) | Banner lists each mismatched component. Usual causes: time or locale-dependent output, `window`/`document`/`localStorage` during render, branching on client-only state |
+| Mismatch only in production | Build with `pracht({ client: { hydrationWarnings: true } })`, run the §8 command, walk the pages, read the console. Remove the option before shipping |
+| Server HTML of *every* page has `useLocation()` = `/`, `useParams()` = `{}`, `useRouteData()` = `undefined`, client is correct | Two copies of `@pracht/core` in SSR: a `@pracht/*` package listed in `ssr.external`. Remove it |
+| `Unknown shell "..." for route "..."` | Register it in `defineApp({ shells })` (manifest) or add `_app.tsx` to the directory (pages) |
+| 404 on a matched URL | A loader or middleware threw `notFound()`, or the route's own `ErrorBoundary` rendered it. Dev 404s for unmatched URLs list every route unless the app declares `notFound` |
 
-### 5. Middleware
+## 5. Middleware
 
-- It must be registered in `defineApp({ middleware })` and applied via
-  `middleware: ["name"]` on the route or group. An unregistered name (route,
-  group, or `api.middleware`) throws at manifest resolution: `Unknown
-  middleware "..." for route "...". Did you mean "..."? Registered middleware:
-  ...`
-- Middleware is wrap-around and server-side only, wrapping loaders and API
-  handlers. It must always return a `Response`, either from `await next()` or
-  by short-circuiting. Common failures:
+| Check | Manifest | Pages |
+| ----- | -------- | ----- |
+| Registered | `defineApp({ middleware: { name } })` and `middleware: ["name"]` on the route or group; an unknown name throws `Unknown middleware "..."` at manifest load | One root `src/pages/_middleware.ts` exporting `middleware`; a nested `_middleware` or `_middleware/` directory is a build error |
+| Applies to | The routes and groups that list it | Every page route |
+| API routes | Only `defineApp({ api: { middleware } })` | Never; wrap the handler |
+| Prerendered (`ssg`/`isg`) pages | Not for the stored HTML (built or regenerated without the visitor); it does run for client navigations and unlisted dynamic paths | Same |
 
 | Bug | Error |
 | --- | ----- |
-| Forgetting `return next()` | `Middleware "..." did not return a Response` |
+| Missing `return next()` | `Middleware "..." did not return a Response` |
 | Calling `next()` twice | `Middleware "..." called next() multiple times` |
-| Mutating a non-object `context` | Silent — mutations don't propagate; always pass an object |
+| Replacing `context` instead of mutating it | Silent: later code never sees the value; assign properties on the existing object |
 
-### 6. API routes
+## 6. API routes
 
-- They live in `src/api/`, auto-discovered, no manifest entry.
-  `pracht inspect api --json` for the inventory.
-- Path maps to URL: `src/api/health.ts` → `/api/health`,
-  `src/api/users/[id].ts` → `/api/users/:id`.
-- Each file exports named method handlers (`GET`, `POST`, …) or one default
-  handler that branches on `request.method`. A missing method handler is a 405
-  when there is no default.
+- Files under `src/api/` are auto-discovered: `src/api/health.ts` →
+  `/api/health`, `src/api/users/[id].ts` → `/api/users/:id`. Inventory:
+  `pracht inspect api --json`.
+- Named method exports (`GET`, `POST`, …) or one default handler that
+  branches on `request.method`. A missing method with no default is `405`.
 
-### 7. Vite plugin and HMR
+## 7. Dev server and HMR
 
-- Is `pracht()` in `vite.config.ts`? Virtual modules are
-  `virtual:pracht/client` (hydration), `virtual:pracht/server` (SSR),
-  `virtual:pracht/islands-client` (islands hydration).
-- HMR only watches `src/routes/`, `src/shells/`, `src/middleware/`,
-  `src/api/`, `src/server/`, `src/islands/`.
-- What each change does: editing `src/routes.ts`, or a module it imports
-  routes from, applies the new routes in place, reprints the dev banner, and
-  reloads the page (an adapter that runs its own dev server, like Cloudflare,
-  restarts it instead). Route, shell, and island
-  components use Preact Fast Refresh; route/shell edits and client-reachable
-  loader dependencies also re-fetch active route data, with rapid saves
-  coalesced so the newest result settles last and a failed latest refresh
-  falling back to a reload. Adding or removing a route `loader` or route/shell
-  `head` export reloads so generated client hints stay current, and editing a
-  route/shell exporting document `headers()` reloads because CSP and other
-  response headers cannot be patched. Compiled formats get refresh
-  instrumentation after their companion Vite plugin runs, but Markdown, MDX,
-  and configured additional formats reload conservatively because a transform
-  may synthesize `headers()` from metadata; default `.tsrx` preserves state
-  when its source is headerless. Everything else invalidates the server module.
+`pracht()` must be in `vite.config.ts` plugins.
 
-### 8. Build and deployment
+| Edit | Effect |
+| ---- | ------ |
+| `src/routes.ts` or a module it imports routes from | Routes reapplied, banner reprinted, page reloads (Cloudflare restarts its dev server) |
+| Route, shell, or island component | Fast Refresh; route/shell edits also re-fetch active loader data |
+| Adding/removing a `loader` or `head` export; editing a route/shell with `headers()` | Full reload |
+| Any module of a `hydration: "islands"`/`"none"` route (incl. Markdown/MDX) | Full reload; full-hydration ones get Fast Refresh |
+| Files under the routes, shells, middleware, api, server, islands, server-islands, capabilities dirs (or `pagesDir`) | Server module invalidated; next request uses the new code |
 
-- `pracht build` runs the client and server builds, then prerenders SSG/ISG
-  routes. On serverful adapters a failed path is warned about and skipped, but
-  the build fails if *every* attempted prerender returns non-200 — use the
-  reported underlying error to fix the shared loader/render dependency; partial
-  output stays valid. Static exports fail on any bad path.
-- `pracht preview` builds and serves production output locally (Node runs
-  `dist/server/server.js`; Cloudflare delegates to `wrangler dev`).
-- `pracht inspect build --json` reports the resolved adapter target plus the
-  client/CSS/JS manifests from the last build.
-- Client assets land in `dist/client/`, the server bundle in `dist/server/`.
-  The ISG manifest is `dist/server/isg-manifest.json`; on Cloudflare the build
-  also copies it to `dist/client/_pracht/isg.json` for the worker to read via
-  the assets binding.
-- Confirm the adapter in `pracht({ adapter: … })` matches the deployment
-  target.
+If an edit is not picked up, check the file is under the directory the plugin
+options configure (`routesDir`, `apiDir`, …), then restart `pracht dev` once to
+rule out a stale graph.
 
-## Framework internals
+## 8. Build and production
 
-- `handlePrachtRequest()` dispatches: API routes → middleware → loader →
-  render → HTML assembly.
-- Route-state JSON is returned when the `x-pracht-route-state-request` header
-  is present (client-side navigation).
-- Hydration state is injected as `window.__PRACHT_STATE__`.
-- `initClientRouter()` intercepts link clicks and fetches that route state.
+`pracht build` runs the client and server builds, then prerenders `ssg`/`isg`
+routes:
+
+| Prerender result | Serverful adapter | Static export |
+| ---------------- | ----------------- | ------------- |
+| Redirect or 4xx | Warned `returned status <n>, skipping`; served live instead | Build fails |
+| 5xx | Build fails with the underlying error | Build fails |
+| Every attempted path non-200 | Build fails (`No SSG/ISG pages were prerendered`) | Build fails |
+| A route is not `ssg`/`spa` | Not applicable | Build and `verify` fail |
+
+Fix the shared loader or render dependency named in the error. Then compare
+production locally:
+
+| Adapter | Command |
+| ------- | ------- |
+| Node, Cloudflare (`wrangler dev`), static | `pracht preview` |
+| Netlify | `pracht build && netlify dev` (`pracht preview` exits with guidance) |
+| Vercel | `vercel build && vercel dev`, or a preview deployment |
+
+Confirm `pracht({ adapter })` matches the deploy target
+(`pracht inspect build --json`).
+
+## Prove the fix
+
+```bash
+curl -i http://localhost:3000/the/failing/path   # or re-run the failing test or build
+pracht verify --json
+pracht typegen --check                           # if route paths or ids changed
+```
+
+Report the root cause, the change, and the before/after evidence.
 
 $ARGUMENTS

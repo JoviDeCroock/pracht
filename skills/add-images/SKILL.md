@@ -1,10 +1,11 @@
 ---
 name: add-images
-version: 1.1.0
+version: 1.2.3
 description: |
-  Wire `@pracht/image`: the `<Image>` component, a loader for the deploy target,
-  `?pracht` build-time imports with blur placeholders, and the optimization
-  endpoint.
+  Wire `@pracht/image`: the CLS-safe `<Image>` component, the loader for each
+  deploy target (Node endpoint, Cloudflare, Netlify, passthrough for Vercel and
+  static),
+  `?pracht` build-time imports with blur placeholders, and static variants.
   Use for "add images", "optimize images", "responsive images", "next/image
   equivalent", "blur placeholders", "images cause layout shift".
 allowed-tools:
@@ -19,81 +20,77 @@ allowed-tools:
 
 # Pracht Add Images
 
-`@pracht/image` splits the problem the way next/image does: the `<Image>`
-component decides *which widths* to render, a loader decides *what URL* serves
-each width (<https://pracht.resynapse.dev/docs/images>). The component renders a plain `<img>` — SSR-safe,
-zero hydration, works with `hydration: "none"`.
-
-## Step 1: Choose the backend for the deployment target
+`<Image>` decides which widths to render; a loader decides the URL for each
+width (<https://pracht.resynapse.dev/docs/images>). It renders a plain `<img>`:
+SSR-safe, no client runtime. Never overwrite an existing `vite.config.ts`,
+image API route, or `configureImage()` call: diff and confirm with
+`AskUserQuestion`.
 
 MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `doctor`, and `verify` tools to the CLI.
 
-```bash
-pracht inspect build --json   # adapterTarget (requires a prior `pracht build`)
-```
+## Step 1: Detect the project and pick the backend
 
-| Target | Loader | Notes |
-| ------ | ------ | ----- |
-| Node | `defaultLoader` + the built-in endpoint | needs `sharp`; put a CDN in front |
-| Cloudflare | `cloudflareLoader` | Image Resizing must be enabled on the zone; sharp does not run on Workers |
-| Vercel | `vercelLoader` | needs an `images` section in the project config; Vercel only serves widths listed in `images.sizes` |
-| Netlify | `netlifyLoader` | Image CDN; remote sources need `images.remote_images` in `netlify.toml`; no sharp endpoint |
-| Static host | `passthroughLoader` | no image service — srcset is omitted |
-| Any target, no runtime service | `?pracht&pracht-static` imports | prebuilt WebP variants, no loader involved |
+Read the adapter import in `vite.config.ts`. Ask with `AskUserQuestion` only
+when the app deploys to more than one target.
 
-Confirm the choice with `AskUserQuestion` when the app deploys to more than one
-target — a per-target `configureImage()` behind an env flag is the usual answer.
+| Adapter | `loader` in Step 3 | Also needs |
+| --- | --- | --- |
+| Node (`nodeAdapter`) | `defaultLoader` (the default; works in dev too) | `sharp` + the Step 5 endpoint |
+| Cloudflare | `import.meta.env.DEV ? passthroughLoader : cloudflareLoader` | Image Resizing enabled on the zone |
+| Netlify | `import.meta.env.DEV ? passthroughLoader : netlifyLoader` | `[images] remote_images = ['https://images\.example\.com/.*']` in `netlify.toml` for remote sources |
+| Vercel | `passthroughLoader`, and `?pracht&pracht-static` imports for optimized images | — (see note) |
+| `static` | `passthroughLoader` | — |
+| Any | `?pracht&pracht-static` imports (prebuilt WebP, no loader) | `sharp` as a dev dependency |
+
+Vercel note: `vercelLoader`'s `/_vercel/image` URLs need an `images` block in
+`.vercel/output/config.json` matching the breakpoints, which the Vercel adapter
+does not write: skip it unless the user adds a post-build step for that.
 
 ## Step 2: Install
 
-```bash
-pnpm add @pracht/image
-pnpm add sharp              # only for the built-in Node endpoint
-pnpm add -D sharp           # only for `?pracht` imports / static variants
-```
+Use the project's package manager (lockfile).
 
-sharp stays an optional peer dependency; the vite plugin fails with an install
-hint when a `?pracht` import needs it, and the endpoint answers 500 with the
-same hint at runtime.
+| Need | Command |
+| --- | --- |
+| Always | `pnpm add @pracht/image` |
+| Node endpoint | `pnpm add sharp` |
+| `?pracht` imports or static variants only | `pnpm add -D sharp` |
+
+pnpm 11 stops on sharp's undecided build script: before adding it, if
+`pnpm-workspace.yaml` `allowBuilds` has no `sharp` entry, add `sharp: false`
+(prebuilt binaries) with the user's OK. Then `node -e "require('sharp')"`.
 
 ## Step 3: Configure the loader once
 
-Put `configureImage()` where both the server and the browser evaluate it — the
-top of `src/routes.ts` is the canonical spot:
+The configuration must run on the server and in every browser bundle (full
+hydration and islands) before an `<Image>` renders, so the app imports `<Image>`
+from one module that applies it. `src/components/image.ts`:
 
 ```ts
-import { cloudflareLoader, configureImage } from "@pracht/image";
+import { configureImage, passthroughLoader } from "@pracht/image";
 
 configureImage({
-  loader: cloudflareLoader,
+  // Step 1's `loader` cell verbatim (Vercel and static shown); import what it names.
+  // Node with default breakpoints: keep only the re-export below.
+  loader: passthroughLoader,
   // deviceSizes: [640, 750, 828, 1080, 1200, 1920, 2048, 3840],
   // imageSizes: [16, 32, 48, 64, 96, 128, 256, 384],
-  // quality: 75,
 });
+
+export { Image } from "@pracht/image";
 ```
 
-`createDefaultLoader("/my/endpoint")` builds a default-style loader for a custom
-endpoint path. Root-absolute endpoints pick up Vite's deploy `base`
-automatically; provider loaders (`cloudflareLoader`, `vercelLoader`, `netlifyLoader`)
-deliberately stay at the origin root.
+Import `Image` from this module everywhere, never from `@pracht/image`
+(`grep -rn --exclude=image.ts 'Image.*from "@pracht/image"' src` finds the rest). Node still needs
+the Step 5 endpoint.
 
-For Netlify, use `configureImage({ loader: import.meta.env.DEV ?
-passthroughLoader : netlifyLoader })` so `pracht dev` renders original images.
-Import both loaders from `@pracht/image`. For remote sources, merge the
-allowed URL patterns into the existing `netlify.toml`:
-
-```toml
-[images]
-remote_images = ['https://images\.example\.com/.*']
-```
-
-Local source files need no image-service configuration; Netlify negotiates
-the output format and caches resized images. Skip the Node endpoint step.
+`createDefaultLoader("/my/endpoint")` targets a custom endpoint path. A
+per-image `loader` prop overrides the global one.
 
 ## Step 4: Render images
 
 ```tsx
-import { Image } from "@pracht/image";
+import { Image } from "../components/image.ts";
 
 <Image
   src="/banner.jpg"
@@ -105,116 +102,99 @@ import { Image } from "@pracht/image";
 />;
 ```
 
-- `alt` is required — use `alt=""` for decorative images.
-- `width`/`height` are required unless `fill`; they reserve space and prevent
-  layout shift. Missing dimensions log a `console.error` in dev.
-- `sizes` (or `fill`) switches the srcset to `w` descriptors across
-  `deviceSizes`; a fixed image gets `1x`/`2x` candidates snapped to the
-  breakpoint list so caches stay small.
-- `priority` on above-the-fold images swaps `loading="lazy"` +
-  `decoding="async"` for `loading="eager"` + `fetchpriority="high"`. Use it for
-  the LCP image only.
-- `fill` positions the image absolutely inside the nearest positioned ancestor
-  and defaults `sizes` to `100vw`; pair with `style={{ objectFit: "cover" }}`.
+- `alt` is required; `alt=""` for decorative images.
+- `width`/`height` are required unless `fill`; they reserve the space.
+- With `sizes` or `fill`, the srcset uses `w` descriptors across
+  `deviceSizes`; without, a fixed image gets `1x`/`2x` candidates.
+  `passthroughLoader` produces one URL, so no `srcset` is rendered.
+- `priority` makes `loading="eager"` and adds `fetchpriority="high"`. Use it
+  on the LCP image only.
+- `fill` positions absolutely inside the nearest positioned ancestor and
+  defaults `sizes` to `100vw`; add `style={{ objectFit: "cover" }}`.
+- `placeholder="blur"` writes an inline `style`: a CSP needs
+  `style-src-attr 'unsafe-inline'` and `img-src data:`
+  (<https://pracht.resynapse.dev/docs/recipes/csp>).
 
-## Step 5: Build-time imports and static variants
+### Build-time imports
 
-Register the plugin — the main `pracht()` plugin does **not** include it:
+Add `prachtImage()` before `pracht()` (the main plugin does not include it):
 
 ```ts
 // vite.config.ts
 import { prachtImage } from "@pracht/image/vite";
-
-export default { plugins: [prachtImage(), pracht({ /* … */ })] };
+// plugins: [prachtImage(), pracht({ /* … */ })]
 ```
 
 ```tsx
 import hero from "./hero.jpg?pracht";                 // { src, width, height, blurDataURL }
-import banner from "./banner.jpg?pracht&pracht-static"; // + prebuilt WebP variants
+import banner from "./banner.jpg?pracht&pracht-static"; // + prebuilt WebP `variants`
 
 <Image src={hero} alt="Hero" placeholder="blur" />;
 <Image src={banner} alt="Banner" sizes="(max-width: 960px) 100vw, 960px" />;
 ```
 
-- Dimensions come from sharp metadata with EXIF orientation applied, so a
-  rotated portrait reports its *display* size.
-- `blurDataURL` is an 8px WebP data URI generated at build time. SVGs skip it,
-  animated GIFs blur their first frame.
-- `pracht-static` emits content-hashed WebP files at `staticWidths`, takes
-  precedence over the global loader, and is cached in Vite's `cacheDir` keyed by
-  source bytes. It requires an **absolute** Vite `base`; SVG and animated
-  sources pass through unchanged.
-- Root-relative `publicDir` imports keep stable public URLs and bypass the
-  runtime loader.
-- Types: `"types": ["@pracht/image/client"]` in tsconfig, or a triple-slash
-  reference in any `.d.ts`.
+- Plain `?pracht` goes through the configured loader. `&pracht-static` uses its
+  own `variants` and ignores the loader; it needs an absolute Vite `base`.
+  A `publicDir` file imported with `&pracht-static` gets no variants and renders
+  its original URL.
+- SVGs get no blur placeholder.
+- Types: create `src/images.d.ts` with
+  `/// <reference types="@pracht/image/client" />`, or append
+  `"@pracht/image/client"` to the existing tsconfig `types`.
 
-`@pracht/markdown` uses `?pracht&pracht-static` automatically for relative
-Markdown images and renders them with `getImageProps()` — see `/add-content`.
+## Step 5: Optimization endpoint (Node only)
 
-## Step 6: Mount the optimization endpoint (Node-compatible runtimes only)
+`src/api/_pracht/image.ts` — the path `defaultLoader` targets:
 
 ```ts
-// src/api/_pracht/image.ts
 import { createImageHandler } from "@pracht/image/node";
 
 const imageHandler = createImageHandler({
-  // Required in every environment, including dev. Your own env var, not a
-  // framework one — set it to the app's public origin and use the same value
-  // as nodeAdapter({ canonicalOrigin }).
+  // Trusted public origin, same value as nodeAdapter({ canonicalOrigin }).
+  // Node reads process.env at module scope safely.
   localOrigin: process.env.PRACHT_ORIGIN,
-  // remotePatterns: [{ protocol: "https", hostname: "*.example.com", pathname: "/uploads" }],
-  // allowedWidths: [640, 1280],   // required when configureImage() customizes the breakpoints
+  // remotePatterns: [{ protocol: "https", hostname: "images.example.com", pathname: "/uploads" }],
+  // allowedWidths: [...],  // required when configureImage() changes the breakpoints
 });
 
 export const GET = imageHandler;
 export const HEAD = imageHandler;
 ```
 
-That file maps to `/api/_pracht/image`, exactly what `defaultLoader` targets —
-no further configuration. The endpoint negotiates WebP via `Accept` (pass
-`formats: ["image/avif", "image/webp"]` for AVIF), never enlarges beyond the
-source, passes SVG/GIF through, and answers
-`Cache-Control: public, max-age=14400, must-revalidate` with `Vary: Accept`.
-It drops the query string from relative image files (`/hero.png?v=2` →
-`/hero.png`), so if the app cache-busts or signs local images with a query
-parameter, keep it with `sourceQueryParams: ["v"]`. It also caches results in
-memory for no longer than `cacheControl` allows and encodes at most four at
-once (`cache`, `maxConcurrency`); a custom `fetchImage` turns the shared cache
-off unless `cache` is set.
+Add `PRACHT_ORIGIN=http://localhost:3000` (the origin `pracht dev` prints) to
+`.env`, `PRACHT_ORIGIN=` to `.env.example`, and the production origin to the
+deploy environment. The handler answers 500 until it is set. It negotiates WebP
+(`formats: ["image/avif", "image/webp"]` adds AVIF), never upscales, and drops
+the query string from local files unless listed in `sourceQueryParams`.
 
-## Step 7: Verify
+## Step 6: Verify
 
 ```bash
-pracht dev            # set PRACHT_ORIGIN to the exact origin it prints
+pracht typegen        # the endpoint adds API routes
+pnpm typecheck
 pracht build
 pracht verify --json
 ```
 
-Check in the browser: the `<img>` carries `srcset`/`sizes`, the LCP image is
-`fetchpriority="high"`, and no layout shift occurs on reload. Then run
-`/audit-bundles` and `/audit-seo` if image work was part of a performance pass.
+Then, against `pracht dev`:
+
+| Check | Expect |
+| --- | --- |
+| `curl -s localhost:3000/<page> \| grep -o '<img[^>]*>'` | `alt`; `width`/`height` unless `fill`; a srcset only when candidate URLs differ (`w` + `sizes` responsive, `1x`/`2x` fixed; none under `passthroughLoader`); `fetchpriority="high"` only on the LCP image |
+| Node: `curl -sI -H 'Accept: image/webp' 'localhost:3000/api/_pracht/image?url=%2Fbanner.jpg&w=640&q=75'` | `200`, `content-type: image/webp` |
+| Node: same with `url=https%3A%2F%2Fevil.example%2Fx.jpg` | `4xx` unless it matches `remotePatterns` |
+| Provider, on the production build: `srcset` URLs | `/cdn-cgi/image/…` or `/.netlify/images?…` (these resolve only once deployed; then `curl -sI` one: `200`, `image/*`) |
+| Static variants (no `loader` prop), after `pracht build` + `pracht preview` (Netlify/Vercel: `netlify dev` / `vercel dev`, local runtimes) | content-hashed URLs, WebP except SVG/animated: several → `w` srcset, one → `src` only |
+
+Run `/audit-bundles` or `/audit-seo` if this was part of a performance pass.
 
 ## Rules
 
-1. Never leave `localOrigin` unset — relative sources are resolved only against
-   it, so a forged `Host` cannot turn the endpoint into an open proxy. The
-   handler answers 500 until it is configured, including in dev.
-2. Always allowlist remote hosts with `remotePatterns`; never proxy arbitrary
-   URLs.
-3. When `configureImage()` customizes `deviceSizes`/`imageSizes`, pass the
-   matching `allowedWidths` — the endpoint rejects widths outside its allowlist
-   by design, and skipping this silently breaks the srcset.
-4. Do not use `priority` on more than the one above-the-fold image per route.
-5. `placeholder="blur"` writes an inline `style` attribute: a CSP without
-   `style-src-attr 'unsafe-inline'` silently drops it (and `fill` positioning),
-   and `img-src` must include `data:`. See <https://pracht.resynapse.dev/docs/recipes/csp>.
-6. Platform loaders generate URLs that only resolve on the deployed platform —
-   fall back to `passthroughLoader` behind `import.meta.env.DEV` for local
-   previews.
-7. Use an immutable one-year `cacheControl` only when every source URL is
+1. Never leave `localOrigin` unset or derive it from the request `Host`.
+2. Allowlist remote hosts with `remotePatterns`; never proxy arbitrary URLs.
+3. When `configureImage()` changes `deviceSizes`/`imageSizes`, pass the same
+   widths as `allowedWidths`, or the endpoint rejects srcset candidates.
+4. Use an immutable one-year `cacheControl` only when every source URL is
    content-addressed.
-8. Never overwrite an existing `vite.config.ts`, image API route, or
-   `configureImage()` call — diff first and confirm with `AskUserQuestion`.
 
 $ARGUMENTS

@@ -1,6 +1,6 @@
 ---
 name: audit-loaders
-version: 1.3.0
+version: 1.4.1
 description: |
   Audit pracht loaders for non-serializable data, leaked secrets, unsafe
   `loaderCache`, browser-only APIs, missing `AbortSignal` use, and request
@@ -16,175 +16,181 @@ allowed-tools:
 
 # Pracht Audit Loaders
 
-Static analysis of every loader in the project. The framework serializes loader
-return values to the client via `window.__PRACHT_STATE__`, so anything returned
-ends up in the browser — including secrets you never meant to expose.
+Report-only static analysis of every loader in the project: route loaders,
+shell loaders, server-island loaders, and `getStaticPaths`.
 
-## Step 1: Enumerate routes
+## Step 1: Enumerate loaders
 
 MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `doctor`, and `verify` tools to the CLI.
+Run `pracht` through the project's package manager (`pnpm exec pracht`, `npx pracht`).
 
 ```bash
-pracht inspect routes --json
+pracht inspect routes --json   # needs a vite config registering the pracht plugin
+pracht inspect build --json    # build.adapterTarget: "static" = static export, else serverful
 ```
 
-Prerequisite: `pracht inspect` needs a vite config with the pracht plugin
-wired up.
+Record whether the vite config sets `pracht({ client: { richData: true } })`.
 
-For every route entry, read `loaderFile ?? file` and inspect the `loader`
-export there. Loaders may live in a separate data module wired via the
-manifest (`RouteConfig.loader`); the inspect JSON surfaces that as
-`loaderFile` (null when the loader lives in the route module itself). Reading
-only `file` misses every externalized loader.
+| Source | Where to read |
+| --- | --- |
+| Route `loader` | `loaderFile` when that module exports `loader`, else `file`, for each entry in `routes[]` and the non-null `notFound` |
+| Shell `loader` | each distinct `shellFile` from the same JSON |
+| `getStaticPaths` | the route module `file` (never `loaderFile`) |
+| Server-island `loader` | every module under `pracht({ serverIslandsDir })`, default `src/server-islands/` |
 
-Shells can export a `loader` too. Read each distinct `shellFile` from the same
-JSON and audit its `loader` like a route's: its return value reaches the
-browser as `shellData` on every page under that shell.
+## Where loader data goes
 
-## Step 2: Run the six checks
+| Output | Carries |
+| --- | --- |
+| Full-hydration document (SSR/SSG/ISG) | route data + shell data in `<script id="pracht-state" type="application/json">` |
+| `render: "spa"` document | no route data; the client fetches route state |
+| `hydration: "islands"`/`"none"` document | no data; only what renders into HTML or island props (no client fetches their route state) |
+| Route-state response (serverful; any request with `x-pracht-route-state-request: 1`) | route `data` + `shellData` as JSON for **every** route, whatever its hydration |
+| Static export state files | full-hydration routes only |
+| Server-island loader | rendered HTML only |
 
-For each `loader` (and `getStaticPaths` when present):
+Treat every route and shell loader return as public on a serverful target.
 
-### 2a. Serializability
+## Step 2: Run the checks
 
-Skip this check for `hydration: "islands"` and `"none"` routes: they ship no
-loader data. Otherwise, check `vite.config.*` for
-`pracht({ client: { richData: true } })` first.
+### 2a. Serializability — route and shell loaders the client decodes
 
-Without `richData` (the default), loader data is `JSON.stringify`'d while the
-component's types still promise the original. Flag returns that contain any of:
+Applies to routes with `hydrationEffective: "full"` (including `render:
+"spa"`) and their shells. Skip `islands`/`none` routes, server islands, and a
+returned or thrown `Response` (sent as is).
 
-| Construct                    | Why it breaks                       |
-| ---------------------------- | ----------------------------------- |
-| `Date`, `Map`, `Set`, `URL`  | Not preserved by `JSON.stringify`   |
-| Class instances              | Lose prototype on the client        |
-| `Function` / arrow values    | Stripped silently                   |
-| `Promise` (bare)             | Becomes `{}` — wrap in `defer()`    |
-| Circular refs                | Throws at serialize time            |
-| `Buffer` / typed arrays      | Becomes `{}` or numeric keys        |
-| `bigint`                     | `JSON.stringify` throws             |
-| `undefined` in arrays/object | Drops keys; arrays become `null`    |
+Without `richData` (default), data is `JSON.stringify`'d while the
+component's types still promise the original. Flag:
 
-With `richData`, `Date`, `Map`, `Set`, `URL`, `RegExp`, `bigint`, `undefined`,
-and shared or circular references arrive intact: do not flag them. Flag
-functions, symbols, typed arrays, and class instances without `toJSON()`
-(`Error` included) instead: each fails the request with a 500 naming the path,
-in production too. A class instance with `toJSON()` arrives as its output, so
+| Construct | What the client gets |
+| --- | --- |
+| `Date`, `URL` | string |
+| `Map`, `Set` | `{}` |
+| class instances | plain object, prototype lost |
+| functions, `undefined` properties | key dropped |
+| `undefined` in an array | `null` |
+| nested bare promise | `{}` — wrap in `defer()` |
+| `bigint`, circular reference | the request fails |
+| `Buffer` / typed arrays | `{ type, data }` / numeric-key object |
+
+With `richData`, `Date`, `Map`, `Set`, `URL`, `RegExp`, `bigint`,
+`undefined`, and shared or circular references arrive intact: do not flag
+them. Flag functions, symbols, typed arrays, nested bare promises, and class
+instances without `toJSON()` (`Error` included): each fails the request with a
+500 naming the path. A class instance with `toJSON()` arrives as its output, so
 its type lies.
 
-A bare promise in loader data is always a bug — it serializes to `{}`. The fix
-is `defer(promise)`, which marks the field as deferred and is read in the
-component with `use()` inside a `<Suspense>` boundary. Flag a bare promise as an
-`error` and point at `defer()`; a `defer()`ed field is correct and must not be
-flagged.
+The loader's own promise is awaited; only promises nested in the returned
+object matter. `defer(promise)` is correct and read with `use()` inside
+`<Suspense>`. Flag these `defer()` misuses:
 
-Two `defer()` rules worth checking while you are in the loader:
+- a deferred value that redirects, throws `PrachtHttpError`, or sets status
+  or headers — the response is already committed;
+- `defer(await …)` — throws at runtime;
+- `defer()` behind a getter, or inside a `Map`/`Set` (dropped as `{}`
+  without `richData`, throws with it).
 
-- A deferred value must not redirect, throw `PrachtHttpError`, or set response
-  status or headers — by the time it settles the response is already committed.
-  Auth belongs in middleware or the awaited part of the loader.
-- `defer(await …)` defeats the point and throws at runtime. Flag it.
-- `defer()` must be returned from an enumerable data property, not hidden
-  behind a getter. An unresolved marker throws during serialization.
+Fix: return strings (ISO dates), plain arrays, and plain objects, or enable
+`client.richData` when an app returns many dates or maps.
 
-Recommend converting to `string` (ISO for dates), plain arrays, or plain objects
-before return, or turning on `client.richData` when an app returns many dates
-or maps.
+### 2b. Secret leaks (brief — `/audit-secrets` owns the deep scan)
 
-### 2b. Secret leaks
+Flag only what reading the return value shows:
 
-Ownership note: deep secret scanning is owned by `/audit-secrets` and by
-`pracht verify`'s env scan — keep this check brief and point the user there
-rather than triple-reporting the same findings. Here, only flag what falls
-out of reading the return value anyway:
+- `process.env.*`, `context.env.*`, or variables named `*SECRET*`, `*TOKEN*`,
+  `*KEY*`, `*PASSWORD*`, `*PRIVATE*` reaching the return value;
+- spreads of full DB rows (`password_hash`, `mfa_secret`, ...) — recommend an
+  explicit ORM `select` or projection.
 
-Grep the loader body and anything it returns for:
+On a serverful target this applies to every route and shell loader (see the
+table). On a static export, `islands`/`none` loader data reaches the browser
+only through rendered HTML and island props; trace it there. For server
+islands, check what the component renders.
 
-- `process.env.*` references that flow into the return value.
-- `context.env.*` (Cloudflare bindings) flowing into the return value.
-- Variables named `*SECRET*`, `*TOKEN*`, `*KEY*`, `*PASSWORD*`, `*PRIVATE*`,
-  `*API_KEY*` reaching the return.
-- Spreads of full DB rows containing `password_hash`, `mfa_secret`, etc.
+### 2c. Browser-only APIs
 
-Loaders run server-side but **the return value crosses the wire**. Always
-project to a smaller shape before returning.
+Flag `window`, `document`, `navigator`, `localStorage`, `sessionStorage`,
+`IntersectionObserver`, `matchMedia`, or `requestAnimationFrame` used
+unconditionally in any loader, at module top level of any route, shell, or
+server-island module (the server imports SPA modules too), or in a shell
+`Shell`/`Loading` body (rendered on the server for SPA routes). They crash on
+the server. Only a `render: "spa"` page component body may use them.
 
-### 2c. Browser-only APIs at module top level or in loader
+### 2d. `AbortSignal` plumbing
 
-Flag any of these accessed unconditionally inside `loader` or at the top level
-of a route module that is rendered SSR/SSG/ISG:
+Loaders receive `signal`. Flag I/O that does not forward it (`fetch(url, {
+signal })`, DB clients that accept cancellation): the work outlives a client
+that navigated away and holds the response past `loaderTimeoutMs`. Where a
+driver cannot take a signal, suggest `defineApp({ enforceLoaderTimeout: true
+})`.
 
-- `window`, `document`, `navigator`, `localStorage`, `sessionStorage`,
-  `IntersectionObserver`, `matchMedia`, `requestAnimationFrame`.
+### 2e. `loaderCache` safety
 
-These crash on the server. For SPA-only routes (`render: "spa"`) it's fine
-inside the component — but never inside `loader`.
+Read `loaderCache` per route from the Step 1 JSON. A positive value sets
+`Cache-Control: private, max-age=N` on the route-state response (default is
+`no-store`). Flag a positive value on a loader whose output depends on
+cookies, auth headers, the session, user identity, or permissions: a stale
+copy survives logout or account switching in the same browser. Recommend
+`loaderCache: false`. `loaderCache` is independent of ISG `revalidate`.
 
-### 2d. AbortSignal plumbing
+### 2f. `getStaticPaths`
 
-For loaders that call `fetch` or any I/O:
+It takes no arguments and returns `RouteParams[]` (one object per page). Flag
+missing params for the route's dynamic segments, non-string values, and use of
+request-only APIs. A dynamic `ssg` route without it fails a static-export
+build (`error`); a serverful build warns and prerenders nothing (`warn`).
 
-- The framework passes `signal` in `LoaderArgs`.
-- Verify it is forwarded to outbound `fetch(url, { signal })` calls and to any
-  database client that accepts cancellation.
-- A loader that ignores `signal` keeps work running after the client navigates
-  away, and holds the response past `loaderTimeoutMs`. Where a driver cannot
-  take a signal, suggest `defineApp({ enforceLoaderTimeout: true })` so the
-  response still answers when the budget runs out.
+### 2g. Waterfalls
 
-### 2e. Loader cache safety
+The router fetches route data and code together. Flag what defeats that:
 
-For routes with a positive `loaderCache` value, flag loader data whose freshness
-or visibility depends on cookies, authorization headers, sessions, user identity,
-permissions, or request-specific context. Route-state HTTP caching is `private`,
-so shared proxies cannot reuse it, but a stale response can still survive logout,
-account switching, or permission changes in the same browser.
+| Pattern | Fix |
+| --- | --- |
+| Page data fetched in a component (`useEffect`, fetch during render) | move it into the route `loader` (shell `loader` for layout data) — except per-visitor data (session, cart) on `ssg`/`isg` routes, which render once for everyone, and `render: "spa"` routes of a static export, which must stay loaderless: keep those client fetches |
+| Two `await`s where the second does not use the first's result | `Promise.all`; keep calls that need an earlier value (session, id, permission) ahead |
+| Slow secondary data awaited in a route loader | on `render: "ssr"` full-hydration routes whose `head()`/`headers()` do not read it: `streaming: true` + `defer()` + `use()` under `<Suspense>`; elsewhere `Promise.all` (deferred data is resolved before responding) |
 
-Recommend `loaderCache: false`/`0` for personalized or authorization-sensitive
-loaders. Use a positive duration only when every field in the returned data can be
-safely reused for that long. Do not confuse `loaderCache` with ISG `revalidate` or
-the short-lived in-memory prefetch cache; they are independent policies.
-
-### 2f. Waterfalls
-
-The router requests a route's loader data and its code together, so data in the
-loader arrives with the page. Flag what defeats that:
-
-- **Page data fetched in the component.** A `useEffect`, or a fetch during
-  render, that loads what the page needs to render: it starts only after the
-  code has loaded and rendered. Move it into the route `loader` (the shell
-  `loader` for layout data). Leave interaction-driven fetches (a search box, a
-  "load more" button) where they are.
-- **Independent calls awaited one by one.** Two `await`s where the second does
-  not use the first's result. Suggest `Promise.all`, keeping any call that does
-  need an earlier result (the session, an id, a permission check) ahead of it.
-- **Slow secondary content blocking the page.** A call the page can render
-  without, awaited in the loader. Suggest `defer()` with `use()` under a
-  `<Suspense>` boundary in the component.
-
-Read each call's arguments before calling two of them independent: a later call
-that takes a value from an earlier one must stay in sequence. Authorization
-belongs in middleware, which finishes before any loader starts, so do not
-suggest moving it into a `Promise.all`.
+Interaction-driven fetches (search box, "load more") are not waterfalls.
+Authorization belongs in middleware, which runs before any loader, so never
+move it into a `Promise.all`. Shell loaders always resolve deferred values.
 
 ## Step 3: Report
 
-Produce a markdown table:
+| Route | File:line | Check | Severity | Finding | Suggested fix |
+| --- | --- | --- | --- | --- | --- |
 
-| Route | File | Severity | Finding | Suggested fix |
-| ----- | ---- | -------- | ------- | ------------- |
+| Check | Severity |
+| --- | --- |
+| 2b secret reaching an output | `error` |
+| 2c browser API on the server | `error` |
+| 2a value that fails the request, `defer()` misuse | `error` |
+| 2a value that changes type silently | `warn` |
+| 2e positive `loaderCache` on personal data | `warn` |
+| 2f static-export build failure | `error` |
+| 2d, other 2f, 2g | `warn` |
+| style or projection nits | `info` |
 
-Severities: `error` (secret leak, crash), `warn` (serialization risk, missing
-signal, waterfall), `info` (style nit).
+## Step 4: Verify
+
+```bash
+pracht verify --json
+```
+
+It catches static-export SPA routes with loaders and client-bundle env
+references. To confirm a 2a/2b finding on a serverful target, serve the build
+(`pracht preview`, which rebuilds `dist/`, in the background on `$PORT` or
+3000 for Node and Cloudflare; a deployed preview URL for Netlify/Vercel), list
+the key paths the browser can read without printing values, then stop the
+server:
+
+```bash
+curl -s -H 'x-pracht-route-state-request: 1' http://localhost:3000/<path> \
+  | jq -c '[paths(scalars) | map(tostring) | join(".")]'
+```
 
 ## Rules
 
-1. Use `pracht inspect routes --json` as the source of truth — do not glob
-   `src/routes/**` and risk missing manifest wiring or catching orphan files.
-2. Read the actual loader source — do not infer from names.
-3. For each finding, point at the file and line.
-4. Do not auto-fix. Hand the user the report; let them choose.
-5. If the loader returns a typed shape from a DB ORM, recommend an explicit
-   `select` or projection step rather than spreading the row.
+1. Read the actual loader source — do not infer from names. Cite file and line.
+2. Do not auto-fix. Hand the user the report.
 
 $ARGUMENTS

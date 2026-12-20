@@ -1,6 +1,6 @@
 ---
 name: audit-seo
-version: 1.1.1
+version: 1.2.2
 description: |
   Audit SEO per pracht route (`head()` titles, descriptions, Open Graph,
   canonicals, robots) and generate a `sitemap.xml` from the route manifest.
@@ -16,153 +16,135 @@ allowed-tools:
 
 # Pracht Audit SEO
 
-pracht owns the document. Per-route SEO lives in the `head()` export
-returning `{ title?, lang?, meta?, link?, script? }`. This skill audits
-coverage and generates the static SEO artifacts.
+Report-only audit of the rendered `<head>` of every indexable URL, plus a
+`sitemap.xml` / `robots.txt` **draft**. Shell and route `head()` merge: the
+route's `title`/`lang` win; `meta`, `link`, `script` concatenate (shell
+first), so a tag set in both appears twice.
 
-## Step 1: Inventory
+## Step 1: Inputs and build
 
 MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `doctor`, and `verify` tools to the CLI.
+Run `pracht` through the project's package manager (`pnpm exec pracht`, `npx pracht`).
 
 ```bash
-pracht inspect routes --json
+pracht inspect routes --json   # needs a vite config registering the pracht plugin
+pracht inspect build --json    # build.adapterTarget
+pracht build                   # rewrites dist/; say so first
 ```
 
-Prerequisite: `pracht inspect` needs a vite config with the pracht plugin
-wired up; run from the app root.
+You also need the public origin (`https://example.com`) — take it from
+`$ARGUMENTS`, else stop and ask; never guess one. Read `base` and
+`trailingSlash` from `dist/server/routing.json`. Below, `<url>` is the origin
+(or a served build's origin), then `base` without its trailing slash, then the
+route path: `https://example.com/docs` + `/about`.
 
-For every route file, read the `head()` export (and the shell's `head()` for
-inherited values).
+Candidate URLs — keep a path only when it matches a `routes[].path` as a
+pattern (`/blog/hello` matches `/blog/:slug`), then deduplicate:
 
-## Step 2: Per-route checklist
+- every `dist/client/**/index.html` except `404.html` and `200.html`, as its
+  directory path;
+- every key of `dist/server/isg-manifest.json` (some ISG pages have no
+  snapshot file);
+- `ssr` routes (`render: null` is `ssr`) with no `:param` or `*` segment;
+  for dynamic ones ask the user for URLs or list them as not covered. Never
+  request a pattern itself.
 
-For each route, capture presence and quality:
+`render: "spa"` routes serve crawlers only the shell's `Loading()` — if one
+should be indexed, flag it `warn` and hand it to `/tune-render-mode`.
 
-| Field                                    | Expected                          |
-| ---------------------------------------- | --------------------------------- |
-| `title`                                  | 30-60 chars, unique per route     |
-| `meta` `description`                     | 70-160 chars, unique per route    |
-| `meta` `og:title`                        | Present (often = `title`)         |
-| `meta` `og:description`                  | Present                           |
-| `meta` `og:image`                        | Absolute URL, ≥ 1200×630          |
-| `meta` `og:url`                          | Absolute, canonical               |
-| `meta` `twitter:card`                    | `summary_large_image` for content |
-| `link` `canonical`                       | Absolute URL                      |
-| `script` (JSON-LD)                       | Optional; see Step 6              |
-| `lang`                                   | Set on root or via shell          |
+## Step 2: Read the rendered head per URL
 
-Skip SPA-only / non-indexable routes (admin, dashboard) — flag as "noindex
-candidate" if they don't already declare it.
+Read status, headers, and HTML from one anonymous GET per URL (`curl -si
+<url>`, no cookies) against a served build. Node, Cloudflare, static: `pracht
+preview --skip-build` in the background on `$PORT` or 3000, stopped when done. Netlify/Vercel: a
+deployed preview URL; without one, read `ssg` pages from
+`dist/client/<path>/index.html` and mark their headers and every other URL
+`unverified`.
 
-## Step 3: Cross-route checks
+Exclude, listing each with its reason: a URL that does not answer `200` HTML
+(redirect, `401`/`403`, other status), and one with `<meta name="robots">` (or
+a crawler name) or `X-Robots-Tag` saying `noindex` or `none`. Without a served
+build, exclude routes whose middleware rejects anonymous requests
+(`requireSession()`; see `/audit-auth`).
 
-- **Duplicate titles** across routes — list collisions.
-- **Duplicate descriptions** — same.
-- **Missing canonical** on any route that has any `?query` variants.
-- **Duplicate trailing-slash URLs.** With the default
-  `pracht({ trailingSlash: "ignore" })` every page answers at `/about` and
-  `/about/`. Recommend `"always"` or `"never"`, which redirects the other
-  spelling with a 308, or a canonical link on every page. Canonicals, `og:url`,
-  and sitemap entries must use the spelling in `dist/server/routing.json`.
-- **Missing OG image** — most common issue; recommend a default image at
-  shell level so every route inherits one.
+| Check | Expected | Severity if not |
+| --- | --- | --- |
+| `<title>` | present, 30–60 chars, unique | `warn` |
+| `meta description` | present, 70–160 chars, unique | `warn` |
+| `og:title`, `og:description` | present | `warn` |
+| `og:image` | exactly one, absolute URL, ≥ 1200×630 | `warn` |
+| `og:url`, `link rel=canonical` | exactly one each, the public `<url>` in the canonical slash spelling | `warn` |
+| `twitter:card` | `summary_large_image` for content pages | `info` |
+| `<html lang>` | set (shell or route `head().lang`) | `warn` |
+| JSON-LD | optional | `info` |
 
-## Step 4: `robots.txt`
+Canonical spelling: under `trailingSlash: "always"` paths end in `/`; otherwise
+they do not. The root keeps its slash, and a last segment containing a dot
+(`/feed.xml`) never gets one. With `trailingSlash: "ignore"` (the default) every page answers at
+both spellings — recommend `"always"` or `"never"` (308 to the other), or a
+canonical on every page.
 
-`robots.txt` MUST be served at the origin root (`/robots.txt`) — crawlers
-never look anywhere else. pracht API routes are always mounted under `/api/`
-(a `src/api/robots.ts` handler serves `/api/robots`, never `/robots.txt`), so
-an API handler cannot provide it. The workable option is the static asset:
+Fixes go in the route's `head()` (`title`, `lang`, `meta`, `link`, `script`).
+For a default OG image, do not put `og:image` in the shell (routes that set
+their own then emit two); recommend a shared helper every route `head()` calls
+with a default image. Locale alternates (`hreflang`) belong to `/add-i18n`.
 
-- `public/robots.txt` (Vite static asset, served at `/robots.txt`).
+## Step 3: `robots.txt`
 
-If absent, recommend creating `public/robots.txt`:
+Crawlers read only `<origin>/robots.txt`. `public/robots.txt` is served at
+`<base>robots.txt`, so it works only at `base: "/"`; under a sub-path, hand
+the draft to the origin's owner. API routes mount under `<base>api/` and
+cannot serve it — flag a `src/api/robots.ts` as `warn`.
+
+If absent, draft:
 
 ```
 User-agent: *
 Allow: /
-Disallow: /api/
-Disallow: /admin/
-Sitemap: https://<domain>/sitemap.xml
+Disallow: <base>api/
+Sitemap: <origin><base>sitemap.xml
 ```
 
-If present, validate:
-- A `Sitemap:` line referencing an existing endpoint (see Step 5 — if the
-  sitemap is an API route, this must point at `/api/sitemap`).
-- No accidental `Disallow: /` (full-site block).
-- Path patterns match real routes (cross-reference with the manifest).
-- Flag any `src/api/robots.ts` found in the repo as `warn`: it is dead
-  weight at `/api/robots` and does not serve `/robots.txt`.
+If present: `error` on `Disallow: /`; `warn` on a `Sitemap:` line that does
+not resolve and on patterns that match no route or block an indexable one.
 
-## Step 5: sitemap
+## Step 4: `sitemap.xml` draft
 
-Generate (or recommend generating) a sitemap from the route manifest:
+URL set: the Step 1 candidates minus the Step 2 exclusions. ISG keys are encoded; HTML directories are decoded on `static` and
+`cloudflare` targets and encoded elsewhere. Percent-encode each segment of a
+decoded path once (`encodeURIComponent`) and leave encoded paths as they are.
+Write each `<loc>` as the public `<url>` in the canonical spelling, with `&`
+escaped as `&amp;`. Write the drafts to `seo-draft/sitemap.xml` and
+`seo-draft/robots.txt` (if they exist, show the diff before replacing) —
+never into `public/` or `dist/` without the user's confirmation.
 
-- Include routes by **indexability**, not prefetch strategy: public
-  `render: "ssg"`/`"isg"` routes (and public SSR routes worth indexing),
-  minus routes under auth middleware, minus routes declaring a
-  `robots`/`noindex` meta. (`prefetch` is a client navigation hint —
-  orthogonal to indexability; do not use it as a criterion.)
-- Skip dynamic-segment routes unless `getStaticPaths` resolved them at build
-  time — pull resolved paths from the prerender output, which is laid out as
-  `dist/client/<route>/index.html` (clean URLs; e.g. `/about` →
-  `dist/client/about/index.html`).
-- Write each URL in the app's canonical spelling: `/about/` under
-  `trailingSlash: "always"`, `/about` otherwise (the root is always `/`).
-- Default `<changefreq>` from the route's revalidate policy: `timeRevalidate`
-  → `weekly` if `> 86400s`, `daily` if `> 3600s`, `hourly` otherwise.
+| Ship as | When |
+| --- | --- |
+| copy the draft to `public/sitemap.xml` | any target; regenerate when routes or `getStaticPaths` change |
+| GET handler in `src/api/sitemap.ts` | serverful targets with DB-driven URLs only (a static build fails on API routes); served at `<base>api/sitemap`, so the robots `Sitemap:` line must point there |
 
-Offer two output forms:
+## Step 5: Verify
 
-1. Static `public/sitemap.xml` regenerated at build time via a small script
-   (served at `/sitemap.xml`).
-2. A pracht API route at `src/api/sitemap.ts` that emits XML on each request
-   from the inspected manifest. It is served at `/api/sitemap` (API routes
-   always mount under `/api/`), so the robots `Sitemap:` line must point at
-   `https://<domain>/api/sitemap`.
+Against the Step 2 server only (skip the requests if Step 2 had none) — never
+request the production origin without the user's go-ahead:
 
-## Step 6: Structured data (optional)
-
-If the user asks, scaffold JSON-LD via the `head()` export's native `script`
-field — `HeadMetadata` supports `script?: HeadScriptDescriptor[]`, where each
-descriptor takes attributes plus `children` for the inline body:
-
-```ts
-export function head() {
-  return {
-    script: [
-      {
-        type: "application/ld+json",
-        children: JSON.stringify({ "@context": "https://schema.org", ... }),
-      },
-    ],
-  };
-}
+```bash
+ORIGIN=https://example.com LOCAL=http://localhost:3000   # LOCAL: the Step 2 origin
+xmllint --noout seo-draft/sitemap.xml   # or: python3 -c 'import sys,xml.dom.minidom as m; m.parse(sys.argv[1])' seo-draft/sitemap.xml
+grep -o '<loc>[^<]*' seo-draft/sitemap.xml | sed -e "s#<loc>$ORIGIN#$LOCAL#" -e 's#&amp;#\&#g' \
+  | while read -r u; do curl -s -o /dev/null -w '%{http_code} %{url_effective}\n' "$u"; done
 ```
 
-No shell-level custom `<script>` JSX is needed. This is opt-in — do not push
-it on every audit.
+Every line must be `200` — a `308` means the spelling disagrees with
+`trailingSlash`, a `404` a wrong base or path.
 
-## Step 7: Report
+## Step 6: Report
 
-| Route | Severity | Title | Description | OG image | Canonical | Verdict |
-| ----- | -------- | ----- | ----------- | -------- | --------- | ------- |
+| URL | Severity | Title | Description | OG image | Canonical | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
 
-Primary severity per finding: `error` (site blocked by robots, auth-gated
-route in sitemap), `warn` (missing title/description/OG image/canonical on an
-indexable route), `info` (nice-to-haves like JSON-LD). Keep the
-`complete`/`partial`/`missing` verdict as a secondary per-route rollup,
-grouped by verdict.
-
-## Rules
-
-1. Use the resolved manifest — shell `head()` inheritance matters.
-2. Never auto-write `sitemap.xml` to the deployed site without user
-   confirmation; offer the file as a draft.
-3. Recommend a default OG image at the shell level — single highest-leverage
-   fix.
-4. Auth-gated routes should NOT appear in sitemaps.
-5. Cross-reference with `tune-render-mode` — SSG routes are the sitemap
-   candidates; SSR routes need decision per case.
+`error`: site blocked by robots, gated URL in the sitemap. Roll up each
+URL as `complete` / `partial` / `missing`, grouped by verdict. Do not edit
+`head()` exports.
 
 $ARGUMENTS
