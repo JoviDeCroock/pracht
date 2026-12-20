@@ -163,8 +163,10 @@ long jobs elsewhere. A rejected promise is logged and never fails the response.
 | SPA               | Server, when the client router fetches route state               |
 | Client navigation | Server (fetched as JSON)                                         |
 
-Loaders never run in the browser, so database connections, API keys, and
-secrets in loader code stay on the server.
+Loaders never run in the browser, so database connections and API keys in
+loader code stay on the server. What a loader returns does not: any visitor can
+fetch it as JSON, on `hydration: "islands"` and `"none"` routes too, so return
+only what the page may show.
 
 ### Avoiding waterfalls
 
