@@ -295,17 +295,9 @@ export function generateRoute(args: RouteArgs, project: ProjectConfig): Generate
   }
 
   const routeFile = resolveRouteModulePath(project, routePath, ".tsx");
-  writeGeneratedFile(
-    routeFile.absolutePath,
-    buildManifestRouteModuleSource({
-      includeErrorBoundary,
-      includeLoader,
-      includeStaticPaths,
-      routePath,
-      title,
-    }),
-  );
 
+  // Compute the manifest edit before writing anything: an edit that throws
+  // must not leave an orphan module that blocks the retry.
   let nextManifestSource = ensureCoreNamedImport(manifestSource, "route");
   if (render === "isg") {
     nextManifestSource = ensureCoreNamedImport(nextManifestSource, "timeRevalidate");
@@ -333,6 +325,16 @@ export function generateRoute(args: RouteArgs, project: ProjectConfig): Generate
       ...meta.map((line) => `  ${line},`),
       "})",
     ].join("\n"),
+  );
+  writeGeneratedFile(
+    routeFile.absolutePath,
+    buildManifestRouteModuleSource({
+      includeErrorBoundary,
+      includeLoader,
+      includeStaticPaths,
+      routePath,
+      title,
+    }),
   );
   writeFileSync(manifestPath, ensureTrailingNewline(nextManifestSource), "utf-8");
 
@@ -451,7 +453,6 @@ export function generateShell(
   assertFileExists(manifestPath, `App manifest not found at ${project.appFile}.`);
 
   const shellFile = resolveScopedFile(project.root, project.shellsDir, `${name}.tsx`);
-  writeGeneratedFile(shellFile, buildShellModuleSource(name, { includeLoader: options.loader }));
 
   const manifestSource = readFileSync(manifestPath, "utf-8");
   const updatedSource = upsertObjectEntry(
@@ -459,6 +460,7 @@ export function generateShell(
     "shells",
     `${name}: ${quote(toManifestModulePath(manifestPath, shellFile))}`,
   );
+  writeGeneratedFile(shellFile, buildShellModuleSource(name, { includeLoader: options.loader }));
   writeFileSync(manifestPath, ensureTrailingNewline(updatedSource), "utf-8");
 
   return {
@@ -527,7 +529,6 @@ export async function generateMiddleware(
   assertFileExists(manifestPath, `App manifest not found at ${project.appFile}.`);
 
   const middlewareFile = resolveScopedFile(project.root, project.middlewareDir, `${name}.ts`);
-  writeGeneratedFile(middlewareFile, buildMiddlewareModuleSource());
 
   const manifestSource = readFileSync(manifestPath, "utf-8");
   const updatedSource = upsertObjectEntry(
@@ -535,6 +536,7 @@ export async function generateMiddleware(
     "middleware",
     `${name}: ${quote(toManifestModulePath(manifestPath, middlewareFile))}`,
   );
+  writeGeneratedFile(middlewareFile, buildMiddlewareModuleSource());
   writeFileSync(manifestPath, ensureTrailingNewline(updatedSource), "utf-8");
 
   return {
@@ -662,6 +664,14 @@ export function generateCapability(args: CapabilityArgs, project: ProjectConfig)
     project.capabilitiesDir,
     `${name.replaceAll(".", "-")}.ts`,
   );
+  // Compute the manifest edit before writing anything (see generateRoute).
+  const updatedSource = isPagesMode
+    ? null
+    : upsertObjectEntry(
+        readFileSync(manifestPath, "utf-8"),
+        "capabilities",
+        `${quote(name)}: ${quote(toManifestModulePath(manifestPath, capabilityFile))}`,
+      );
   writeGeneratedFile(
     capabilityFile,
     buildCapabilityModuleSource({
@@ -681,7 +691,7 @@ export function generateCapability(args: CapabilityArgs, project: ProjectConfig)
         ],
       };
 
-  if (isPagesMode) {
+  if (updatedSource === null) {
     return {
       created: [displayPath(project.root, capabilityFile)],
       kind: "capability",
@@ -690,12 +700,6 @@ export function generateCapability(args: CapabilityArgs, project: ProjectConfig)
     };
   }
 
-  const manifestSource = readFileSync(manifestPath, "utf-8");
-  const updatedSource = upsertObjectEntry(
-    manifestSource,
-    "capabilities",
-    `${quote(name)}: ${quote(toManifestModulePath(manifestPath, capabilityFile))}`,
-  );
   writeFileSync(manifestPath, ensureTrailingNewline(updatedSource), "utf-8");
 
   return {

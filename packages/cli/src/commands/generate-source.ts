@@ -331,7 +331,12 @@ function buildStaticPathsStub(params: string[]): string {
     return "{}";
   }
 
-  return `{ ${params.map((name) => `${name}: ${quote(`example-${name}`)}`).join(", ")} }`;
+  // A bare `*` is read back as `params["*"]`, so it needs a quoted key.
+  return `{ ${params
+    .map((name) =>
+      name === "*" ? `"*": ${quote("example-slug")}` : `${name}: ${quote(`example-${name}`)}`,
+    )
+    .join(", ")} }`;
 }
 
 function escapeJsxText(value: string): string {

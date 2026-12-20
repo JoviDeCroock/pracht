@@ -15,12 +15,11 @@ export function hasDynamicSegments(routePath: string): boolean {
   return routePathIsDynamic(routePath);
 }
 
-/** The `params` keys a generated `getStaticPaths()` stub fills; a bare `*` is named `slug`. */
+/** The `params` keys a generated `getStaticPaths()` stub fills; a bare `*` is keyed `"*"`. */
 export function dynamicParamNames(routePath: string): string[] {
-  return parseRouteSegments(routePath).flatMap((segment) => {
-    if (segment.type === "static") return [];
-    return [segment.type === "catchall" && segment.name === "*" ? "slug" : segment.name];
-  });
+  return parseRouteSegments(routePath).flatMap((segment) =>
+    segment.type === "static" ? [] : [segment.name],
+  );
 }
 
 export function routeIdFromPath(routePath: string): string {
