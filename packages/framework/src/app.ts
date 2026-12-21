@@ -257,6 +257,17 @@ export function resolveApp(app: PrachtApp): ResolvedPrachtApp {
   // (e.g. "requre") silently fail open at dispatch. This runs once per
   // manifest resolution, so the cost is negligible.
   validateAgentsConfig(app.agents);
+  // Read for truthiness at request time, so `0` or `""` would turn the
+  // same-origin check off while the manifest seems to configure it.
+  if (
+    VALIDATE_META_KEYS &&
+    app.api?.requireSameOrigin !== undefined &&
+    typeof app.api.requireSameOrigin !== "boolean"
+  ) {
+    throw new Error(
+      `defineApp({ api.requireSameOrigin }) must be a boolean, got ${JSON.stringify(app.api.requireSameOrigin)}.`,
+    );
+  }
 
   for (const node of app.routes) {
     flattenRouteNode(app, node, inherited, routes);

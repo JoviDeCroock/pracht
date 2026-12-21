@@ -1,5 +1,5 @@
 {
-  "prachtGraphVersion": 2,
+  "prachtGraphVersion": 3,
   "mode": "manifest",
   "routes": [
     {
@@ -15,7 +15,8 @@
       "revalidate": null,
       "shell": "marketing",
       "shellFile": "./shells/marketing.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "file": "./routes/agents.tsx",
@@ -30,7 +31,8 @@
       "revalidate": null,
       "shell": "marketing",
       "shellFile": "./shells/marketing.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
@@ -46,7 +48,8 @@
       "revalidate": null,
       "shell": "app",
       "shellFile": "./shells/app.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
@@ -62,7 +65,8 @@
       "revalidate": null,
       "shell": "app",
       "shellFile": "./shells/app.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
@@ -78,7 +82,8 @@
       "revalidate": null,
       "shell": "app",
       "shellFile": "./shells/app.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
@@ -94,7 +99,8 @@
       "revalidate": null,
       "shell": "app",
       "shellFile": "./shells/app.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
@@ -110,7 +116,8 @@
       "revalidate": null,
       "shell": "app",
       "shellFile": "./shells/app.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "file": "./routes/blog-post.tsx",
@@ -125,7 +132,8 @@
       "revalidate": null,
       "shell": "marketing",
       "shellFile": "./shells/marketing.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
@@ -141,7 +149,8 @@
       "revalidate": null,
       "shell": "marketing",
       "shellFile": "./shells/marketing.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "file": "./routes/pricing.tsx",
@@ -156,7 +165,8 @@
       "revalidate": null,
       "shell": "marketing",
       "shellFile": "./shells/marketing.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     }
   ],
   "api": [
@@ -542,6 +552,23 @@
   "mcpEndpoint": "/mcp",
   "mcpAuthenticated": false,
   "mcpAuth": null,
+  "middlewareModules": {
+    "auth": "./middleware/auth.ts",
+    "rateLimit": "./middleware/rate-limit.ts"
+  },
+  "webBotAuth": {
+    "directories": [],
+    "keys": [
+      {
+        "agent": "demo-agent.launchpad",
+        "kid": "GVwzxTGcVsE42I1V9VimX851tdmIsybCyhv4Cy0rYQs",
+        "x": "Z9G_yWTMVrKrgm2PLrAXxDgGmRVEuft7oHn4dNh_ku8"
+      }
+    ],
+    "policy": "observe",
+    "requireComponents": []
+  },
+  "confirmationMode": "human",
   "constraints": [
     {
       "kind": "require-middleware",

@@ -20,6 +20,13 @@ import type {
   RouteConstraint,
 } from "@pracht/core";
 import { loadMcpTokenVerifier } from "@pracht/core/server";
+import {
+  canonicalRequireComponents,
+  hasUsableStaticAgentKey,
+  requireComponentsImply,
+  staticKeyBindings,
+  trustedDirectoryOrigins,
+} from "@pracht/capabilities/server/internal";
 
 import { capabilityModuleLoader, createSourceReader } from "./app-graph.js";
 import { withAppServer, type PluginManifestFacts } from "./app-server.js";
@@ -34,7 +41,13 @@ import { formatBytes } from "./bundle-report.js";
  */
 
 export const GRAPH_SNAPSHOT_PATH = ".pracht/app-graph.json";
-export const GRAPH_SNAPSHOT_VERSION = 2;
+export const GRAPH_SNAPSHOT_VERSION = 3;
+/**
+ * The first format that records the app-level access config (`AccessSnapshot`).
+ * A baseline written before it reads as "no middleware, default trust", so a
+ * plan against it cannot tell whether those settings were loosened.
+ */
+export const ACCESS_RECORDED_SNAPSHOT_VERSION = 3;
 
 export interface McpAuthSnapshot {
   authorizationServers: string[];
@@ -44,16 +57,49 @@ export interface McpAuthSnapshot {
   verify: string;
 }
 
-/** `agents.webBotAuth`, reduced to the settings that decide who counts as a verified agent. */
+/** A statically trusted Web Bot Auth key, as the verifier resolves it. */
+export interface WebBotAuthKeySnapshot {
+  /** Agent label reported for this key; absent when none is set. */
+  agent?: string;
+  /** The `keyid` this key answers to: the configured kid, or the key's JWK thumbprint. */
+  kid: string;
+  x: string;
+}
+
+/**
+ * `agents.webBotAuth`, reduced to what decides who counts as a verified agent,
+ * in the verifier's own terms: one key per kid (the first one wins at request
+ * time), directory origins, and the covered components the app adds to the
+ * always-required `@authority`.
+ */
 export interface WebBotAuthSnapshot {
-  /** Raw public keys (`x`) of the statically trusted agent keys. */
-  keys: string[];
   directories: string[];
+  keys: WebBotAuthKeySnapshot[];
   policy: "observe" | "require";
   requireComponents: string[];
 }
 
-export interface GraphSnapshot {
+/**
+ * The app-level access settings no route or capability entry carries, in
+ * canonical form: unordered lists sorted, middleware chains in run order, and
+ * every field left out while it has its default value.
+ */
+export interface AccessSnapshot {
+  /** The `middleware` registry: name → module, for every name a chain can run. */
+  middlewareModules?: Record<string, string>;
+  /** `api.middleware`, the chain every API route runs, in order. */
+  apiMiddleware?: string[];
+  /** `api.requireSameOrigin`; present only when the check is turned off. */
+  apiRequireSameOrigin?: false;
+  /** `agents.mcp.allowedOrigins`. */
+  mcpAllowedOrigins?: string[];
+  /** `agents.webBotAuth`; present only when it trusts or requires something. */
+  webBotAuth?: WebBotAuthSnapshot;
+  /** `agents.confirmation.mode`; present only when it is `"human"`. */
+  confirmationMode?: "human";
+}
+
+export interface GraphSnapshot extends AccessSnapshot {
   prachtGraphVersion: number;
   mode: "manifest" | "pages";
   routes: AppGraphRoute[];
@@ -73,16 +119,6 @@ export interface GraphSnapshot {
   mcpAuthenticated: boolean;
   /** Security-relevant OAuth policy; `null` when auth is disabled or from a legacy snapshot. */
   mcpAuth?: McpAuthSnapshot | null;
-  /** `agents.mcp.allowedOrigins`; present only when it lists an origin. */
-  mcpAllowedOrigins?: string[];
-  /** `agents.webBotAuth`; present only when Web Bot Auth is configured. */
-  webBotAuth?: WebBotAuthSnapshot;
-  /** `agents.confirmation.mode`; present only when it is `"human"`. */
-  confirmationMode?: "human";
-  /** `api.middleware`, the chain every API route runs; present only when non-empty. */
-  apiMiddleware?: string[];
-  /** `api.requireSameOrigin`; present only when the check is turned off. */
-  apiRequireSameOrigin?: false;
   constraints: RouteConstraint[];
 }
 
@@ -223,7 +259,7 @@ export async function resolveLiveGraphMetadata(
             : {}),
           mcpAuthenticated: !!serverModule.resolvedApp.agents?.mcp?.auth,
           mcpAuth: serializeMcpAuth(serverModule.resolvedApp.agents?.mcp?.auth),
-          ...serializeAccessConfig(serverModule.resolvedApp),
+          ...(await serializeAccessConfig(serverModule.resolvedApp)),
           constraints: serverModule.resolvedApp.constraints ?? [],
         }),
         loaderRoutePaths: new Set(
@@ -335,65 +371,141 @@ export function normalizeGraphSnapshot(snapshot: GraphSnapshot): GraphSnapshot {
       .map((route) => withKeyOrder(route))
       .sort((left, right) => left.path.localeCompare(right.path)),
     capabilities: (snapshot.capabilities ?? [])
-      .map((capability) => withKeyOrder(capability, CAPABILITY_KEY_ORDER))
+      .map((capability) =>
+        withKeyOrder(
+          capability.mcpScopes
+            ? { ...capability, mcpScopes: sortedUnique(capability.mcpScopes) }
+            : capability,
+          CAPABILITY_KEY_ORDER,
+        ),
+      )
       .sort((left, right) => left.name.localeCompare(right.name)),
     mcpEndpoint: snapshot.mcpEndpoint ?? null,
     ...(snapshot.mcpDestructive === true ? { mcpDestructive: true } : {}),
     mcpAuthenticated: snapshot.mcpAuthenticated ?? false,
-    mcpAuth: snapshot.mcpAuth ?? null,
-    // Each is written only when it differs from the default, so the snapshot of
-    // an app that sets none of them stays byte-identical across the upgrade.
-    ...(snapshot.mcpAllowedOrigins?.length
-      ? { mcpAllowedOrigins: snapshot.mcpAllowedOrigins }
-      : {}),
-    ...(snapshot.webBotAuth ? { webBotAuth: withKeyOrder(snapshot.webBotAuth) } : {}),
-    ...(snapshot.confirmationMode === "human" ? { confirmationMode: "human" as const } : {}),
-    ...(snapshot.apiMiddleware?.length ? { apiMiddleware: snapshot.apiMiddleware } : {}),
-    ...(snapshot.apiRequireSameOrigin === false ? { apiRequireSameOrigin: false as const } : {}),
+    mcpAuth: canonicalMcpAuth(snapshot.mcpAuth ?? null),
+    ...canonicalAccess(snapshot),
     constraints: snapshot.constraints ?? [],
   };
   return JSON.parse(JSON.stringify(normalized));
 }
 
 /**
- * The app-level access settings that no route or capability entry carries:
- * the API middleware chain, the same-origin check, and the agent trust config.
+ * Read the access settings off the resolved app, resolving Web Bot Auth keys
+ * the way the verifier does. Key material the verifier could not use is an
+ * error rather than a gap in the snapshot: an unset environment variable
+ * would otherwise be recorded as "no key", and the plan would then report the
+ * real key as newly trusted, or miss it being replaced.
  */
-export function serializeAccessConfig(app: {
+export async function serializeAccessConfig(app: {
   agents?: {
     confirmation?: { mode?: string };
     mcp?: { allowedOrigins?: readonly string[] };
     webBotAuth?: {
       directories?: readonly string[];
-      keys?: readonly { x: string }[];
+      keys?: readonly { agent?: string; kid?: string; x: string }[];
       policy?: string;
       requireComponents?: readonly string[];
     };
   };
   api?: { middleware?: readonly string[]; requireSameOrigin?: boolean };
-}): Pick<
-  GraphSnapshot,
-  "apiMiddleware" | "apiRequireSameOrigin" | "confirmationMode" | "mcpAllowedOrigins" | "webBotAuth"
-> {
+  middleware?: Record<string, unknown>;
+}): Promise<AccessSnapshot> {
   const webBotAuth = app.agents?.webBotAuth;
+  const keys = webBotAuth?.keys ?? [];
+  keys.forEach((key, index) => {
+    if (!key || typeof key !== "object" || !hasUsableStaticAgentKey(key)) {
+      throw new Error(
+        `defineApp({ agents.webBotAuth.keys[${index}].x }) must be a 43-character base64url ` +
+          `Ed25519 public key, got ${JSON.stringify((key as { x?: unknown } | null)?.x)}. ` +
+          "If it comes from an environment variable, set it before running this command.",
+      );
+    }
+  });
+  return canonicalAccess({
+    middlewareModules: app.middleware,
+    apiMiddleware: app.api?.middleware,
+    apiRequireSameOrigin: app.api?.requireSameOrigin,
+    mcpAllowedOrigins: app.agents?.mcp?.allowedOrigins,
+    webBotAuth: webBotAuth && {
+      directories: webBotAuth.directories,
+      keys: (await staticKeyBindings(keys)).map(({ agent, ...key }) =>
+        agent === null ? key : { agent, ...key },
+      ),
+      policy: webBotAuth.policy,
+      requireComponents: webBotAuth.requireComponents,
+    },
+    confirmationMode: app.agents?.confirmation?.mode,
+  });
+}
+
+/**
+ * The canonical `AccessSnapshot` of loosely typed input: a resolved app's
+ * values, or a committed snapshot that may have been edited by hand. Each
+ * field and each list entry is read on its own, so one malformed entry never
+ * erases the rest.
+ */
+export function canonicalAccess(input: { [K in keyof AccessSnapshot]?: unknown }): AccessSnapshot {
+  const middlewareModules = Object.fromEntries(
+    Object.entries(asRecord(input.middlewareModules))
+      .filter((entry): entry is [string, string] => typeof entry[1] === "string")
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+  );
+  const apiMiddleware = stringArray(input.apiMiddleware);
+  const mcpAllowedOrigins = sortedUnique(stringArray(input.mcpAllowedOrigins));
+  const webBotAuth = canonicalWebBotAuth(input.webBotAuth);
   return {
-    ...(app.agents?.mcp?.allowedOrigins?.length
-      ? { mcpAllowedOrigins: [...app.agents.mcp.allowedOrigins] }
-      : {}),
-    ...(webBotAuth
-      ? {
-          webBotAuth: {
-            directories: [...(webBotAuth.directories ?? [])],
-            keys: (webBotAuth.keys ?? []).map((key) => key.x),
-            policy: webBotAuth.policy === "require" ? "require" : "observe",
-            requireComponents: [...(webBotAuth.requireComponents ?? [])],
-          },
-        }
-      : {}),
-    ...(app.agents?.confirmation?.mode === "human" ? { confirmationMode: "human" as const } : {}),
-    ...(app.api?.middleware?.length ? { apiMiddleware: [...app.api.middleware] } : {}),
-    ...(app.api?.requireSameOrigin === false ? { apiRequireSameOrigin: false as const } : {}),
+    ...(Object.keys(middlewareModules).length > 0 ? { middlewareModules } : {}),
+    ...(apiMiddleware.length > 0 ? { apiMiddleware } : {}),
+    ...(input.apiRequireSameOrigin === false ? { apiRequireSameOrigin: false as const } : {}),
+    ...(mcpAllowedOrigins.length > 0 ? { mcpAllowedOrigins } : {}),
+    ...(webBotAuth ? { webBotAuth } : {}),
+    ...(input.confirmationMode === "human" ? { confirmationMode: "human" as const } : {}),
   };
+}
+
+function canonicalWebBotAuth(value: unknown): WebBotAuthSnapshot | undefined {
+  const record = asRecord(value);
+  const keysByKid = new Map<string, WebBotAuthKeySnapshot>();
+  for (const entry of Array.isArray(record.keys) ? record.keys : []) {
+    const key = asRecord(entry);
+    if (typeof key.kid !== "string" || typeof key.x !== "string" || keysByKid.has(key.kid)) {
+      continue;
+    }
+    keysByKid.set(key.kid, {
+      ...(typeof key.agent === "string" ? { agent: key.agent } : {}),
+      kid: key.kid,
+      x: key.x,
+    });
+  }
+  const snapshot: WebBotAuthSnapshot = {
+    directories: trustedDirectoryOrigins(stringArray(record.directories)),
+    keys: [...keysByKid.values()].sort((left, right) =>
+      left.kid < right.kid ? -1 : left.kid > right.kid ? 1 : 0,
+    ),
+    policy: record.policy === "require" ? "require" : "observe",
+    requireComponents: canonicalRequireComponents(stringArray(record.requireComponents)),
+  };
+  const configured =
+    snapshot.policy === "require" ||
+    snapshot.keys.length > 0 ||
+    snapshot.directories.length > 0 ||
+    snapshot.requireComponents.length > 0;
+  return configured ? snapshot : undefined;
+}
+
+function canonicalMcpAuth(auth: McpAuthSnapshot | null): McpAuthSnapshot | null {
+  if (!auth) return null;
+  return {
+    ...auth,
+    authorizationServers: sortedUnique(auth.authorizationServers),
+    requiredScopes: sortedUnique(auth.requiredScopes),
+    scopesSupported: sortedUnique(auth.scopesSupported),
+  };
+}
+
+function sortedUnique(values: readonly string[]): string[] {
+  return [...new Set(values)].sort();
 }
 
 export function serializeMcpAuth(auth: McpAuthConfig | undefined): McpAuthSnapshot | null {
@@ -482,7 +594,9 @@ function parseSnapshot(contents: string): GraphSnapshot | null {
     const parsed = JSON.parse(contents);
     if (!parsed || !Array.isArray(parsed.routes) || !Array.isArray(parsed.api)) return null;
     return {
-      prachtGraphVersion: parsed.prachtGraphVersion ?? GRAPH_SNAPSHOT_VERSION,
+      // A snapshot without a version predates versioning altogether.
+      prachtGraphVersion:
+        typeof parsed.prachtGraphVersion === "number" ? parsed.prachtGraphVersion : 1,
       mode: parsed.mode ?? "manifest",
       routes: parsed.routes,
       api: parsed.api,
@@ -500,46 +614,14 @@ function parseSnapshot(contents: string): GraphSnapshot | null {
       // endpoint whose authentication remained application middleware's job.
       mcpAuthenticated: parsed.mcpAuthenticated === true,
       mcpAuth: parseMcpAuthSnapshot(parsed.mcpAuth),
-      // Snapshots written before these settings were tracked have none of
-      // them, which reads as the defaults.
-      ...(isStringArray(parsed.mcpAllowedOrigins) && parsed.mcpAllowedOrigins.length > 0
-        ? { mcpAllowedOrigins: parsed.mcpAllowedOrigins }
-        : {}),
-      ...parseWebBotAuthSnapshot(parsed.webBotAuth),
-      ...(parsed.confirmationMode === "human" ? { confirmationMode: "human" as const } : {}),
-      ...(isStringArray(parsed.apiMiddleware) && parsed.apiMiddleware.length > 0
-        ? { apiMiddleware: parsed.apiMiddleware }
-        : {}),
-      ...(parsed.apiRequireSameOrigin === false ? { apiRequireSameOrigin: false as const } : {}),
+      // Before format 3 none of these were written; `diffGraphSnapshots` says
+      // so rather than reading their absence as the defaults.
+      ...canonicalAccess(parsed),
       constraints: Array.isArray(parsed.constraints) ? parsed.constraints : [],
     };
   } catch {
     return null;
   }
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
-}
-
-function parseWebBotAuthSnapshot(value: unknown): Pick<GraphSnapshot, "webBotAuth"> {
-  const record = asRecord(value);
-  if (
-    (record.policy !== "observe" && record.policy !== "require") ||
-    !isStringArray(record.keys) ||
-    !isStringArray(record.directories) ||
-    !isStringArray(record.requireComponents)
-  ) {
-    return {};
-  }
-  return {
-    webBotAuth: {
-      directories: record.directories,
-      keys: record.keys,
-      policy: record.policy,
-      requireComponents: record.requireComponents,
-    },
-  };
 }
 
 function parseMcpAuthSnapshot(value: unknown): McpAuthSnapshot | null {
@@ -593,6 +675,7 @@ export interface CapabilityChange {
     | "policy-strengthened"
     | "middleware-removed"
     | "middleware-added"
+    | "middleware-reordered"
     | "mcp-scopes-removed"
     | "mcp-scopes-added"
     | "input-widened"
@@ -612,10 +695,16 @@ export interface GraphDiff {
   changedApi: ChangedEntry[];
   /**
    * App-level access settings, keyed by their `defineApp()` path:
-   * `api.middleware`, `api.requireSameOrigin`, `agents.webBotAuth.*`,
-   * `agents.mcp.allowedOrigins`, and `agents.confirmation.mode`.
+   * `middleware.<name>`, `api.middleware`, `api.requireSameOrigin`,
+   * `agents.webBotAuth.*`, `agents.mcp.allowedOrigins`, and
+   * `agents.confirmation.mode`. Empty when `accessUnrecorded`.
    */
   configChanges: FieldChange[];
+  /**
+   * The base snapshot predates access recording, so changes to the settings
+   * `configChanges` covers cannot be shown. Never reported as identical.
+   */
+  accessUnrecorded: boolean;
   changedRoutes: ChangedEntry[];
   identical: boolean;
   mcpDestructiveChange: FieldChange | null;
@@ -661,20 +750,14 @@ export function diffGraphSnapshots(base: GraphSnapshot, head: GraphSnapshot): Gr
     (entry) => !headConstraints.has(JSON.stringify(entry)),
   );
 
+  const baseAccess = canonicalAccess(base);
+  const headAccess = canonicalAccess(head);
   const capabilityChanges = diffCapabilities(base.capabilities ?? [], head.capabilities ?? [], {
-    baseAgentPolicy: base.webBotAuth?.policy,
-    headAgentPolicy: head.webBotAuth?.policy,
+    base: appDefaults(baseAccess, base),
+    head: appDefaults(headAccess, head),
   });
-  const configChanges = collectFieldChanges(accessConfig(base), accessConfig(head), [
-    "api.middleware",
-    "api.requireSameOrigin",
-    "agents.webBotAuth.policy",
-    "agents.webBotAuth.keys",
-    "agents.webBotAuth.directories",
-    "agents.webBotAuth.requireComponents",
-    "agents.mcp.allowedOrigins",
-    "agents.confirmation.mode",
-  ] as const);
+  const accessUnrecorded = base.prachtGraphVersion < ACCESS_RECORDED_SNAPSHOT_VERSION;
+  const configChanges = accessUnrecorded ? [] : diffAccess(baseAccess, headAccess);
   const baseMcpEndpoint = base.mcpEndpoint ?? null;
   const headMcpEndpoint = head.mcpEndpoint ?? null;
   const mcpEndpointChange =
@@ -703,14 +786,11 @@ export function diffGraphSnapshots(base: GraphSnapshot, head: GraphSnapshot): Gr
           to: headMcpAuthenticated,
         }
       : null;
+  const baseMcpAuth = canonicalMcpAuth(base.mcpAuth ?? null);
+  const headMcpAuth = canonicalMcpAuth(head.mcpAuth ?? null);
   const mcpAuthChanges =
-    baseMcpAuthenticated &&
-    headMcpAuthenticated &&
-    base.mcpAuth !== null &&
-    base.mcpAuth !== undefined &&
-    head.mcpAuth !== null &&
-    head.mcpAuth !== undefined
-      ? collectFieldChanges(base.mcpAuth, head.mcpAuth, [
+    baseMcpAuthenticated && headMcpAuthenticated && baseMcpAuth !== null && headMcpAuth !== null
+      ? collectFieldChanges(baseMcpAuth, headMcpAuth, [
           "resource",
           "authorizationServers",
           "requiredScopes",
@@ -733,6 +813,7 @@ export function diffGraphSnapshots(base: GraphSnapshot, head: GraphSnapshot): Gr
     mcpAuthenticationChange === null &&
     mcpAuthChanges.length === 0 &&
     configChanges.length === 0 &&
+    !accessUnrecorded &&
     capabilityChanges.length === 0;
 
   const widensWebmcpRoutes =
@@ -748,6 +829,7 @@ export function diffGraphSnapshots(base: GraphSnapshot, head: GraphSnapshot): Gr
     );
 
   return {
+    accessUnrecorded,
     addedApi: apiDiff.added,
     addedConstraints,
     addedRoutes: routeDiff.added,
@@ -770,48 +852,111 @@ export function diffGraphSnapshots(base: GraphSnapshot, head: GraphSnapshot): Gr
       (!baseMcpDestructive && headMcpDestructive) ||
       (baseMcpAuthenticated && !headMcpAuthenticated && headMcpEndpoint !== null) ||
       mcpAuthChanges.some(mcpAuthChangeWeakensGuard) ||
-      configChanges.some(configChangeWeakensGuard),
+      configChanges.some(configChangeWeakensGuard) ||
+      routeDiff.changed.some(routeChangeWeakensGuard) ||
+      accessUnrecorded,
   };
 }
 
-/** The effective value of every tracked app-level access setting, defaults filled in. */
-function accessConfig(snapshot: GraphSnapshot) {
+/** What a capability inherits from the app when it declares nothing itself. */
+interface AppDefaults {
+  agentPolicy: "observe" | "require";
+  /** `agents.mcp.auth.requiredScopes`: every tool call needs these too. */
+  mcpRequiredScopes: string[];
+}
+
+function appDefaults(access: AccessSnapshot, snapshot: GraphSnapshot): AppDefaults {
   return {
-    "api.middleware": snapshot.apiMiddleware ?? [],
-    "api.requireSameOrigin": snapshot.apiRequireSameOrigin !== false,
-    "agents.webBotAuth.policy": snapshot.webBotAuth?.policy ?? "observe",
-    "agents.webBotAuth.keys": snapshot.webBotAuth?.keys ?? [],
-    "agents.webBotAuth.directories": snapshot.webBotAuth?.directories ?? [],
-    "agents.webBotAuth.requireComponents": snapshot.webBotAuth?.requireComponents ?? [],
-    "agents.mcp.allowedOrigins": snapshot.mcpAllowedOrigins ?? [],
-    "agents.confirmation.mode": snapshot.confirmationMode ?? "token",
+    agentPolicy: access.webBotAuth?.policy ?? "observe",
+    mcpRequiredScopes: snapshot.mcpAuthenticated ? (snapshot.mcpAuth?.requiredScopes ?? []) : [],
   };
+}
+
+/** Field changes between two canonical access snapshots, defaults filled in. */
+function diffAccess(base: AccessSnapshot, head: AccessSnapshot): FieldChange[] {
+  const registry: FieldChange[] = [];
+  const baseModules = base.middlewareModules ?? {};
+  const headModules = head.middlewareModules ?? {};
+  for (const name of sortedUnique([...Object.keys(baseModules), ...Object.keys(headModules)])) {
+    const from = baseModules[name] ?? null;
+    const to = headModules[name] ?? null;
+    if (from !== to) registry.push({ field: `middleware.${name}`, from, to });
+  }
+  const effective = (access: AccessSnapshot) => ({
+    "api.middleware": access.apiMiddleware ?? [],
+    "api.requireSameOrigin": access.apiRequireSameOrigin !== false,
+    "agents.webBotAuth.policy": access.webBotAuth?.policy ?? "observe",
+    "agents.webBotAuth.keys": access.webBotAuth?.keys ?? [],
+    "agents.webBotAuth.directories": access.webBotAuth?.directories ?? [],
+    "agents.webBotAuth.requireComponents": access.webBotAuth?.requireComponents ?? [],
+    "agents.mcp.allowedOrigins": access.mcpAllowedOrigins ?? [],
+    "agents.confirmation.mode": access.confirmationMode ?? "token",
+  });
+  return [
+    ...registry,
+    ...collectFieldChanges(effective(base), effective(head), [
+      "api.middleware",
+      "api.requireSameOrigin",
+      "agents.webBotAuth.policy",
+      "agents.webBotAuth.keys",
+      "agents.webBotAuth.directories",
+      "agents.webBotAuth.requireComponents",
+      "agents.mcp.allowedOrigins",
+      "agents.confirmation.mode",
+    ] as const),
+  ];
 }
 
 /**
  * Whether an app-level setting change lets more requests through: a guard
- * removed or relaxed, or a new party trusted.
+ * removed, reordered or relaxed, a guard's module swapped, or a new party
+ * trusted.
  */
 function configChangeWeakensGuard(change: FieldChange): boolean {
-  const before = stringArray(change.from);
-  const after = stringArray(change.to);
+  const before = change.from;
+  const after = change.to;
+  if (change.field.startsWith("middleware.")) {
+    return typeof before === "string" && typeof after === "string";
+  }
   switch (change.field) {
     case "api.middleware":
+      return middlewareChainLoosened(stringArray(before), stringArray(after));
     case "agents.webBotAuth.requireComponents":
-      return before.some((entry) => !after.includes(entry));
+      return stringArray(before).some(
+        (component) => !requireComponentsImply(stringArray(after), component),
+      );
     case "agents.webBotAuth.keys":
     case "agents.webBotAuth.directories":
-    case "agents.mcp.allowedOrigins":
-      return after.some((entry) => !before.includes(entry));
+    case "agents.mcp.allowedOrigins": {
+      const trusted = new Set((before as unknown[]).map((entry) => JSON.stringify(entry)));
+      return (after as unknown[]).some((entry) => !trusted.has(JSON.stringify(entry)));
+    }
     case "api.requireSameOrigin":
-      return change.from === true && change.to === false;
+      return before === true && after === false;
     case "agents.webBotAuth.policy":
-      return change.from === "require" && change.to !== "require";
+      return before === "require" && after !== "require";
     case "agents.confirmation.mode":
-      return change.from === "human" && change.to !== "human";
+      return before === "human" && after !== "human";
     default:
       return false;
   }
+}
+
+/**
+ * Middleware runs in order and any entry may answer the request itself, so
+ * only appending after the existing chain is safe: dropping, reordering or
+ * inserting ahead of a guard can each let a request past it.
+ */
+function middlewareChainLoosened(before: readonly string[], after: readonly string[]): boolean {
+  return before.some((name, index) => after[index] !== name);
+}
+
+function routeChangeWeakensGuard(entry: ChangedEntry): boolean {
+  return entry.changes.some(
+    (change) =>
+      change.field === "middleware" &&
+      middlewareChainLoosened(stringArray(change.from), stringArray(change.to)),
+  );
 }
 
 const AGENT_TRANSPORTS = new Set(["mcp", "webmcp"]);
@@ -825,8 +970,8 @@ const AGENT_TRANSPORTS = new Set(["mcp", "webmcp"]);
 export function diffCapabilities(
   base: readonly AppGraphCapability[],
   head: readonly AppGraphCapability[],
-  /** The app-wide `agents.webBotAuth.policy` a capability without `agentPolicy` inherits. */
-  defaults: { baseAgentPolicy?: string; headAgentPolicy?: string } = {},
+  /** What a capability inherits from the app, on each side. */
+  defaults: { base?: Partial<AppDefaults>; head?: Partial<AppDefaults> } = {},
 ): CapabilityChange[] {
   const baseByName = new Map(base.map((entry) => [entry.name, entry]));
   const headByName = new Map(head.map((entry) => [entry.name, entry]));
@@ -857,7 +1002,14 @@ export function diffCapabilities(
 
   for (const entry of head) {
     const previous = baseByName.get(entry.name);
-    if (previous) changes.push(...diffCapability(previous, entry, defaults));
+    if (previous) {
+      changes.push(
+        ...diffCapability(previous, entry, {
+          base: { agentPolicy: "observe", mcpRequiredScopes: [], ...defaults.base },
+          head: { agentPolicy: "observe", mcpRequiredScopes: [], ...defaults.head },
+        }),
+      );
+    }
   }
 
   return changes.sort(
@@ -870,7 +1022,7 @@ export function diffCapabilities(
 function diffCapability(
   base: AppGraphCapability,
   head: AppGraphCapability,
-  defaults: { baseAgentPolicy?: string; headAgentPolicy?: string },
+  defaults: { base: AppDefaults; head: AppDefaults },
 ): CapabilityChange[] {
   const changes: CapabilityChange[] = [];
   const capability = head.name;
@@ -925,15 +1077,18 @@ function diffCapability(
 
   const basePolicy = base.agentPolicy ?? null;
   const headPolicy = head.agentPolicy ?? null;
-  if (!guardsUnverified && basePolicy !== headPolicy) {
-    // Compare what is enforced, not what is written: dropping an explicit
-    // `"require"` is harmless under a `"require"` app default, and an explicit
-    // `"observe"` loosens a capability that used to inherit one. A change to
-    // the app default itself is reported once, as a config change.
-    const baseDefault = defaults.baseAgentPolicy ?? "observe";
-    const headDefault = defaults.headAgentPolicy ?? "observe";
-    const weakened =
-      (basePolicy ?? baseDefault) === "require" && (headPolicy ?? headDefault) !== "require";
+  // Compare what is enforced, not what is written: spelling out the app
+  // default changes nothing, and an explicit `"observe"` loosens a capability
+  // that used to inherit `"require"`. A change to the app default alone is
+  // reported once, as a config change.
+  const baseDefault = defaults.base.agentPolicy;
+  const headDefault = defaults.head.agentPolicy;
+  if (
+    !guardsUnverified &&
+    basePolicy !== headPolicy &&
+    (basePolicy ?? baseDefault) !== (headPolicy ?? headDefault)
+  ) {
+    const weakened = (basePolicy ?? baseDefault) === "require";
     changes.push({
       kind: weakened ? "policy-weakened" : "policy-strengthened",
       capability,
@@ -946,6 +1101,10 @@ function diffCapability(
 
   const droppedMiddleware = base.middleware.filter((name) => !head.middleware.includes(name));
   const addedMiddleware = head.middleware.filter((name) => !base.middleware.includes(name));
+  const kept = base.middleware.filter((name) => head.middleware.includes(name));
+  // Kept entries out of order, or a new entry ahead of one, can let a request
+  // past a guard that still appears in the list.
+  const reordered = middlewareChainLoosened(kept, head.middleware);
   if (!guardsUnverified && droppedMiddleware.length > 0) {
     changes.push({
       kind: "middleware-removed",
@@ -958,25 +1117,36 @@ function diffCapability(
     changes.push({
       kind: "middleware-added",
       capability,
-      severity: "info",
-      detail: `middleware added: ${addedMiddleware.join(", ")}`,
+      severity: reordered ? "warn" : "info",
+      detail: `middleware added: ${addedMiddleware.join(", ")}${reordered ? " (ahead of an existing guard)" : ""}`,
+    });
+  } else if (!guardsUnverified && reordered) {
+    changes.push({
+      kind: "middleware-reordered",
+      capability,
+      severity: "warn",
+      detail: `middleware order [${base.middleware.join(", ")}] → [${head.middleware.join(", ")}]`,
     });
   }
 
   // A per-tool scope is a token requirement on top of `requiredScopes`; it
   // only means something while the capability is served over MCP, and gaining
-  // or losing that exposure is already reported above.
+  // or losing that exposure is already reported above. A scope dropped from
+  // the tool but still required server-wide is a move, not a loosening.
   if (base.transports.includes("mcp") && head.transports.includes("mcp")) {
     const baseScopes = base.mcpScopes ?? [];
     const headScopes = head.mcpScopes ?? [];
     const droppedScopes = baseScopes.filter((scope) => !headScopes.includes(scope));
     const addedScopes = headScopes.filter((scope) => !baseScopes.includes(scope));
     if (droppedScopes.length > 0) {
+      const lost = droppedScopes.some((scope) => !defaults.head.mcpRequiredScopes.includes(scope));
       changes.push({
         kind: "mcp-scopes-removed",
         capability,
-        severity: "warn",
-        detail: `MCP scopes removed: ${droppedScopes.join(", ")}`,
+        severity: lost ? "warn" : "info",
+        detail: `MCP scopes removed: ${droppedScopes.join(", ")}${
+          lost ? "" : " (still required by agents.mcp.auth.requiredScopes)"
+        }`,
       });
     }
     if (addedScopes.length > 0) {
@@ -1196,7 +1366,7 @@ export function formatPlanLines(diff: GraphDiff, options: FormatPlanOptions): st
   }
   for (const entry of diff.changedRoutes) {
     lines.push(
-      `~ route ${entry.path}  ${entry.changes.map(formatFieldChange).join(", ")}${budgetSuffix(budgets, entry.path)}`,
+      `${routeChangeWeakensGuard(entry) ? "!" : "~"} route ${entry.path}  ${entry.changes.map(formatFieldChange).join(", ")}${budgetSuffix(budgets, entry.path)}`,
     );
   }
   for (const route of diff.removedRoutes) {
@@ -1219,6 +1389,13 @@ export function formatPlanLines(diff: GraphDiff, options: FormatPlanOptions): st
   }
   if (diff.mcpAuthenticationChange) {
     lines.push(formatMcpAuthenticationChange(diff.mcpAuthenticationChange));
+  }
+  if (diff.accessUnrecorded) {
+    lines.push(
+      "! access baseline unrecorded — the base snapshot predates access recording, so changes to " +
+        "middleware, api.requireSameOrigin and agents trust settings cannot be shown; refresh " +
+        "the baseline with `pracht plan --write` in its own commit first",
+    );
   }
   for (const change of diff.mcpAuthChanges) {
     lines.push(
@@ -1356,7 +1533,11 @@ function formatFieldChange(change: FieldChange): string {
 
 function formatValue(value: unknown): string {
   if (value === null || value === undefined) return "none";
-  if (Array.isArray(value)) return `[${value.map((entry) => String(entry)).join(", ")}]`;
+  if (Array.isArray(value)) {
+    return `[${value
+      .map((entry) => (entry && typeof entry === "object" ? JSON.stringify(entry) : String(entry)))
+      .join(", ")}]`;
+  }
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
 }

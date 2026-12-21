@@ -269,7 +269,7 @@ pracht plan --json
 pracht plan --markdown
 ```
 
-A `!` marks a change that widens what agents can reach or weakens a guard, such as a dropped `api.middleware` entry or a relaxed `agents.webBotAuth.policy`. `pracht verify` fails when the committed snapshot is stale; run `pracht plan --write` to refresh it. See [the app-graph snapshot](/docs/coding-agents#the-app-graph-snapshot) for the workflow.
+A `!` marks a change that widens what agents can reach or weakens a guard, such as a dropped or reordered `api.middleware` entry or a relaxed `agents.webBotAuth.policy`. `pracht verify` fails when the committed snapshot is stale; run `pracht plan --write` to refresh it. See [the app-graph snapshot](/docs/coding-agents#the-app-graph-snapshot) for the workflow.
 
 ## pracht verify
 

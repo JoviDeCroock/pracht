@@ -69,31 +69,49 @@ do" has a canonical answer that is not the raw code diff.
   When anything widened, `--markdown` puts a callout above the diff instead of
   leaving it to be spotted in the fence.
 
-- Per-tool MCP scopes (`expose.mcp.scopes`) diff as `mcp-scopes-removed` (`!`) and
-  `mcp-scopes-added`, compared only while the capability stays on the `mcp`
-  transport — gaining or losing that transport is already an exposure line.
-  `agentPolicy` changes are judged by the *effective* policy (the explicit
-  value, else the snapshot's `webBotAuth.policy`, else `observe`), so dropping
-  an explicit `require` under a `require` default is not a widening and an
-  explicit `observe` under one is.
+- Access is compared by its *effective* value, never by how it is written.
+  `agentPolicy` is the explicit value, else the snapshot's
+  `webBotAuth.policy`, else `observe`; spelling out the inherited value is no
+  change, and an explicit `observe` under a `require` default is
+  `policy-weakened`. Per-tool MCP scopes (`expose.mcp.scopes`) are compared
+  only while the capability stays on the `mcp` transport, and a dropped scope
+  is `!` only when `agents.mcp.auth.requiredScopes` no longer requires it.
 
 - App-level access settings that no route or capability entry carries are
   `config` lines (`GraphDiff.configChanges`, `FieldChange`s keyed by their
-  `defineApp()` path): `api.middleware`, `api.requireSameOrigin`,
+  `defineApp()` path): `middleware.<name>` (the registry's module path),
+  `api.middleware`, `api.requireSameOrigin`,
   `agents.webBotAuth.{policy,keys,directories,requireComponents}`,
-  `agents.mcp.allowedOrigins`, and `agents.confirmation.mode`. A `!` marks a
-  dropped guard (middleware, same-origin, `require` policy, a required
-  signature component, `human` confirmation) or a newly trusted party (key,
-  directory, browser origin). The snapshot fields behind them
-  (`apiMiddleware`, `apiRequireSameOrigin`, `webBotAuth`, `mcpAllowedOrigins`,
-  `confirmationMode`) are written only when non-default, so an app that sets
-  none of them keeps a byte-identical snapshot across the upgrade; an app that
-  does gets one stale snapshot to rewrite, and a base snapshot from before the
-  upgrade reads as the defaults, so that app's first plan reports its
-  non-default settings as changes (a new trusted key or a disabled same-origin
-  check as `!`). Web Bot Auth keys are recorded by
-  their public `x`. Not tracked yet: `webBotAuth.clockSkewSeconds` /
-  `maxLifetimeSeconds` and `agents.confirmation.ttlSeconds` / `singleUse`.
+  `agents.mcp.allowedOrigins`, and `agents.confirmation.mode`. They live in
+  the snapshot as `AccessSnapshot`, built by one function
+  (`canonicalAccess`) for writing, reading and diffing: unordered lists
+  sorted, defaults omitted, Web Bot Auth keys as `{kid, agent?, x}` deduped by
+  kid the way `resolveStaticKey` resolves them (first match wins, kid defaults
+  to the JWK thumbprint), directories as https origins, and
+  `requireComponents` minus anything another entry or the always-required
+  `@authority` implies. Those Web Bot Auth rules are exported from
+  `@pracht/capabilities/server/internal` so the CLI and the verifier cannot
+  drift. `plan` fails on key material the verifier could not use (an unset
+  env var) instead of recording it as absent.
+
+- A `!` on a config line marks a dropped guard or a newly trusted party:
+  a middleware name whose module path changed, a middleware chain (API, route
+  or capability) that is not the old chain with entries appended, the
+  same-origin check off, `require` relaxed, a required component no longer
+  implied, `human` confirmation dropped, or a key, directory or browser origin
+  not trusted before. A key counts as new when its kid, agent label or `x`
+  differs. Middleware implementation changes behind an unchanged path, and
+  values that depend on the build mode (the graph server runs in development
+  mode), are outside the graph.
+
+- Snapshot format 3 (`ACCESS_RECORDED_SNAPSHOT_VERSION`) is the first that
+  records access config. Against an older base, `diffGraphSnapshots` sets
+  `accessUnrecorded`, emits no `configChanges`, prints an
+  `! access baseline unrecorded` line, and never reports `identical`; the
+  version bump also marks every older committed snapshot stale, so upgrading
+  apps refresh it once. Not tracked yet:
+  `webBotAuth.clockSkewSeconds` / `maxLifetimeSeconds` and
+  `agents.confirmation.ttlSeconds` / `singleUse`.
 
 - `--markdown` emits the same diff fenced for a PR comment; `--json` is the full
   structured payload (`PlanReport`). Per-route gzip sizes are annotated when the

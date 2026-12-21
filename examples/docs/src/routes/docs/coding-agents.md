@@ -235,6 +235,10 @@ The diff lists only the routes, API endpoints, capabilities, constraints, and ap
 
 `pracht verify` fails when the committed snapshot is stale and tells you to run `pracht plan --write`.
 
+Access settings are recorded as `pracht dev` resolves them, so review two things in the code diff: values that depend on the build mode (`requireSameOrigin: !import.meta.env.PROD`), and edits inside a middleware module whose path is unchanged.
+
+Against a snapshot from before access settings were recorded, the plan prints `! access baseline unrecorded` (`diff.accessUnrecorded`) instead of no changes. Commit a fresh `pracht plan --write` on its own first.
+
 ### Lines marked `!`
 
 A `!` marks a change that widened what agents can reach or weakened a guard:
@@ -242,10 +246,10 @@ A `!` marks a change that widened what agents can reach or weakened a guard:
 - a new exposure
 - a `destructive` capability reclassified out of the confirmation flow
 - an `agentPolicy` or `agents.webBotAuth.policy` downgraded from `require`, judged by the policy each capability actually enforces
-- dropped middleware, on a capability or in `api.middleware`
-- a removed per-tool `expose.mcp.scopes` entry, or a removed OAuth `requiredScopes` entry
-- a newly trusted party: an OAuth authorization server, a Web Bot Auth key or directory, or an `agents.mcp.allowedOrigins` entry
-- `api.requireSameOrigin` turned off, `agents.confirmation.mode` switched away from `"human"`, or a Web Bot Auth `requireComponents` entry dropped
+- middleware dropped, reordered, or inserted ahead of a guard (on a route, a capability, or `api.middleware`), or a middleware name pointed at another module
+- a removed `requiredScopes` entry, or a per-tool `expose.mcp.scopes` entry that no longer applies
+- a newly trusted party: an OAuth authorization server, a Web Bot Auth directory, an `agents.mcp.allowedOrigins` entry, or a Web Bot Auth key with a new `kid`, `agent`, or `x`
+- `api.requireSameOrigin` turned off, `agents.confirmation.mode` switched away from `"human"`, or a looser Web Bot Auth `requireComponents`
 - an input schema that accepts more: a removed `required` field, an opened `additionalProperties`, or a raised bound, including nested ones (`input.limit: maximum raised (50 → 5000)`)
 - enabling `agents.mcp`, or `agents.mcp.destructive` once a destructive MCP tool can be served
 
