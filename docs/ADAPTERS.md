@@ -1509,7 +1509,7 @@ cache.
   which Vercel answers `404` on `/_vercel/image`. `true` writes
   `domains: []` and every width `<Image>` requests by default; an object is
   copied through with `sizes` and `qualities` validated, sorted, and
-  deduplicated, and every field checked against the item limits and enums
+  deduplicated, and its list lengths and enum fields checked against
   of Vercel's `images` schema. Unset, nothing is written, and
   `finalizeVercelBuild` warns when an emitted `dist/server` or client
   script contains `/_vercel/image?url=` (a heuristic: client scripts catch

@@ -56,7 +56,7 @@ export interface VercelImagesOptions {
   qualities?: readonly number[];
   /** Seconds Vercel caches an optimized image (1 to 315360000). */
   minimumCacheTTL?: number;
-  formats?: readonly ("image/avif" | "image/webp")[];
+  formats?: readonly ("image/avif" | "image/webp" | "image/jpeg" | "image/png")[];
   dangerouslyAllowSVG?: boolean;
   contentSecurityPolicy?: string;
   contentDispositionType?: "inline" | "attachment";
@@ -76,6 +76,8 @@ const MAX_ITEMS = {
 } as const;
 const MAX_CACHE_TTL = 315_360_000;
 const CONTENT_DISPOSITION_TYPES = ["inline", "attachment"];
+const IMAGE_FORMATS = ["image/avif", "image/webp", "image/jpeg", "image/png"];
+const REMOTE_PROTOCOLS = ["http", "https"];
 
 function fail(name: string, requirement: string, ...got: [unknown?]): never {
   const shown = typeof got[0] === "string" ? JSON.stringify(got[0]) : String(got[0]);
@@ -131,6 +133,20 @@ export function resolveVercelImagesConfig(
   assertMaxItems("remotePatterns", rest.remotePatterns);
   assertMaxItems("localPatterns", rest.localPatterns);
   assertMaxItems("formats", rest.formats);
+  if (rest.formats !== undefined) {
+    if (rest.formats.length === 0)
+      fail("formats", `a non-empty list of ${IMAGE_FORMATS.join(", ")}`);
+    for (const format of rest.formats as unknown[]) {
+      if (!IMAGE_FORMATS.includes(format as string)) {
+        fail("formats", `a list of ${IMAGE_FORMATS.join(", ")}`, format);
+      }
+    }
+  }
+  for (const pattern of (rest.remotePatterns ?? []) as readonly { protocol?: unknown }[]) {
+    if (pattern.protocol !== undefined && !REMOTE_PROTOCOLS.includes(pattern.protocol as string)) {
+      fail("remotePatterns[].protocol", '"http" or "https"', pattern.protocol);
+    }
+  }
   const ttl = rest.minimumCacheTTL;
   if (ttl !== undefined && (!Number.isInteger(ttl) || ttl < 1 || ttl > MAX_CACHE_TTL)) {
     fail("minimumCacheTTL", `an integer from 1 to ${MAX_CACHE_TTL} seconds`, ttl);
@@ -180,7 +196,17 @@ export function findVercelLoaderUsage(root: string, dirs: readonly string[]): st
   return undefined;
 }
 
-const VERCEL_LOADER_URL_PATTERN = /\/_vercel\/image\?url=[^"'\s<>,]*/g;
+/** Double-quoted `src`/`srcset` values, the form the server renderer emits. */
+const IMAGE_ATTRIBUTE_PATTERN = /\s(?:src|srcset)="([^"]*)"/g;
+
+/** This deployment's optimizer URLs in an `src` or `srcset` value. */
+function vercelLoaderUrls(attribute: string): string[] {
+  return attribute
+    .replaceAll("&amp;", "&")
+    .split(/,\s+/)
+    .map((candidate) => candidate.trim().split(/\s+/)[0] ?? "")
+    .filter((url) => url.startsWith(VERCEL_LOADER_URL));
+}
 
 /**
  * Describes `/_vercel/image` URLs in prerendered HTML whose `w` or `q` the
@@ -198,8 +224,12 @@ export function describeDisallowedVercelImageUrls(
   let example: string | undefined;
 
   for (const file of emittedFiles(clientDir, /\.html$/)) {
-    for (const [match] of readFileSync(file, "utf-8").matchAll(VERCEL_LOADER_URL_PATTERN)) {
-      const params = new URLSearchParams(match.replaceAll("&amp;", "&").split("?")[1]);
+    const html = readFileSync(file, "utf-8");
+    const urls = [...html.matchAll(IMAGE_ATTRIBUTE_PATTERN)].flatMap(([, value]) =>
+      vercelLoaderUrls(value ?? ""),
+    );
+    for (const url of urls) {
+      const params = new URLSearchParams(url.slice(url.indexOf("?") + 1));
       const w = params.get("w");
       const q = params.get("q");
       const badWidth = w !== null && !sizes.has(Number(w));

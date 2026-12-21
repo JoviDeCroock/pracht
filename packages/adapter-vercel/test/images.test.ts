@@ -233,6 +233,19 @@ describe("Vercel image optimization config", () => {
     expect(() => write(root, { images: { contentDispositionType: "download" as never } })).toThrow(
       'vercelAdapter({ images: { contentDispositionType } }) must be "inline" or "attachment"; got "download".',
     );
+    expect(() => write(root, { images: { formats: [] } })).toThrow(
+      "vercelAdapter({ images: { formats } }) must be a non-empty list of image/avif, image/webp, image/jpeg, image/png",
+    );
+    expect(() => write(root, { images: { formats: ["image/gif" as never] } })).toThrow(
+      'got "image/gif".',
+    );
+    expect(() =>
+      write(root, {
+        images: { remotePatterns: [{ protocol: "ftp" as never, hostname: "cdn.example" }] },
+      }),
+    ).toThrow(
+      'vercelAdapter({ images: { remotePatterns[].protocol } }) must be "http" or "https"; got "ftp".',
+    );
     write(root, { images: { minimumCacheTTL: 315_360_000, contentDispositionType: "attachment" } });
     expect(readConfig(root).images).toMatchObject({
       minimumCacheTTL: 315_360_000,
@@ -332,5 +345,31 @@ describe("Vercel image optimization config", () => {
         "prerendered pages (first: gallery/index.html) request /_vercel/image with widths 500 missing from images.sizes and qualities 75 missing from images.qualities.",
       ),
     ]);
+  });
+
+  it("reads image URLs whose source contains an apostrophe", () => {
+    // encodeURIComponent keeps `'`, so it appears unescaped inside the attribute.
+    const root = createBuildRoot();
+    writeFileSync(
+      join(root, "dist/client/index.html"),
+      `<img src="/_vercel/image?url=%2FO'Neil.jpg&amp;w=640&amp;q=81" alt="">`,
+    );
+    const context = buildContext(root);
+    finalizeVercelBuild(context, { images: { sizes: [1920], qualities: [75] } });
+    expect(context.warnings).toEqual([
+      expect.stringContaining("widths 640 missing from images.sizes and qualities 81 missing"),
+    ]);
+  });
+
+  it("ignores optimizer URLs outside image attributes and other deployments' optimizers", () => {
+    const root = createBuildRoot();
+    writeFileSync(
+      join(root, "dist/client/index.html"),
+      "<code>/_vercel/image?url=%2Fa.jpg&amp;w=500&amp;q=90</code>" +
+        '<img src="https://other.example/_vercel/image?url=%2Fa.jpg&amp;w=500&amp;q=90" alt="">',
+    );
+    const context = buildContext(root);
+    finalizeVercelBuild(context, { images: { qualities: [75] } });
+    expect(context.warnings).toEqual([]);
   });
 });

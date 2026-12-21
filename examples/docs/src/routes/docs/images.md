@@ -276,7 +276,7 @@ pracht({ adapter: vercelAdapter({ images: true }) });
 `images: true` allows:
 
 - the widths `<Image>` requests with its default breakpoints. If `configureImage()` sets `deviceSizes` or `imageSizes`, list both combined in `images.sizes`.
-- every quality. If you set `images.qualities`, include `configureImage({ quality })` (default `75`) and every per-image `quality`, or those images fail with `400`. The build warns when a prerendered page requests a width or quality the config leaves out.
+- every quality. If you set `images.qualities`, include `configureImage({ quality })` (default `75`) and every per-image `quality`. The build warns when a prerendered page requests a width or quality the config leaves out.
 - local sources from the same deployment, except SVG. Give SVGs `loader={passthroughLoader}` so the browser fetches them directly.
 
 The loader passes `src` through unchanged, so under a sub-path `base` write local sources with the base included (`/docs/banner.jpg`). `?pracht` imports already include it.

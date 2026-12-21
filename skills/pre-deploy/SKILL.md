@@ -1,6 +1,6 @@
 ---
 name: pre-deploy
-version: 1.6.4
+version: 1.6.5
 description: |
   Check a pracht build for production-only failures before deploying to Node,
   Cloudflare Workers, Netlify, Vercel, or a static host: missing env vars,
@@ -187,7 +187,8 @@ gated route must answer a redirect or `401`/`403`.
   With `vercelLoader`, `.vercel/output/config.json` must have an `images`
   entry (`vercelAdapter({ images: true })`; the build warns when it is
   missing). Compare `jq '.images | {sizes, qualities}'` against
-  `grep -rhoE '/_vercel/image\?url=[^"<> ]*' .vercel/output/static | grep -oE '[wq]=[0-9]+' | sort -u`:
+  `grep -rhoE '/_vercel/image\?url=[^"<> ]*' --include='*.html' dist/client | grep -oE '[wq]=[0-9]+' | sort -u`
+  (`dist/client` includes ISG fallback pages):
   every `w=` must be in `sizes`, and, when `qualities` is set, every `q=`
   plus `configureImage({ quality })` (default 75) and each per-image
   `quality` prop must be in it, or those images answer `400`. SSR-only pages
