@@ -1,11 +1,11 @@
 ---
 name: add-images
-version: 1.2.3
+version: 1.3.0
 description: |
   Wire `@pracht/image`: the CLS-safe `<Image>` component, the loader for each
-  deploy target (Node endpoint, Cloudflare, Netlify, passthrough for Vercel and
-  static),
-  `?pracht` build-time imports with blur placeholders, and static variants.
+  deploy target (Node endpoint, Cloudflare, Netlify, Vercel, passthrough for
+  static), `?pracht` build-time imports with blur placeholders, and static
+  variants.
   Use for "add images", "optimize images", "responsive images", "next/image
   equivalent", "blur placeholders", "images cause layout shift".
 allowed-tools:
@@ -38,13 +38,17 @@ when the app deploys to more than one target.
 | Node (`nodeAdapter`) | `defaultLoader` (the default; works in dev too) | `sharp` + the Step 5 endpoint |
 | Cloudflare | `import.meta.env.DEV ? passthroughLoader : cloudflareLoader` | Image Resizing enabled on the zone |
 | Netlify | `import.meta.env.DEV ? passthroughLoader : netlifyLoader` | `[images] remote_images = ['https://images\.example\.com/.*']` in `netlify.toml` for remote sources |
-| Vercel | `passthroughLoader`, and `?pracht&pracht-static` imports for optimized images | — (see note) |
+| Vercel | `import.meta.env.DEV ? passthroughLoader : vercelLoader` | `vercelAdapter({ images: true })` in `vite.config.ts` (see note) |
 | `static` | `passthroughLoader` | — |
 | Any | `?pracht&pracht-static` imports (prebuilt WebP, no loader) | `sharp` as a dev dependency |
 
-Vercel note: `vercelLoader`'s `/_vercel/image` URLs need an `images` block in
-`.vercel/output/config.json` matching the breakpoints, which the Vercel adapter
-does not write: skip it unless the user adds a post-build step for that.
+Vercel note: `images: true` (`@pracht/adapter-vercel` 1.1+) makes `pracht
+build` write the `images` entry Vercel needs for `/_vercel/image`, allowing
+every default `<Image>` width and same-deployment sources. Remote sources need
+`images: { remotePatterns: [{ protocol: "https", hostname: "^images\\.example\\.com$" }] }`;
+custom `deviceSizes`/`imageSizes` need `images: { sizes: [...both lists] }`.
+On an older adapter, use `passthroughLoader` with `?pracht&pracht-static`
+imports.
 
 ## Step 2: Install
 
@@ -70,7 +74,7 @@ from one module that applies it. `src/components/image.ts`:
 import { configureImage, passthroughLoader } from "@pracht/image";
 
 configureImage({
-  // Step 1's `loader` cell verbatim (Vercel and static shown); import what it names.
+  // Step 1's `loader` cell verbatim (static shown); import what it names.
   // Node with default breakpoints: keep only the re-export below.
   loader: passthroughLoader,
   // deviceSizes: [640, 750, 828, 1080, 1200, 1920, 2048, 3840],
@@ -183,7 +187,8 @@ Then, against `pracht dev`:
 | `curl -s localhost:3000/<page> \| grep -o '<img[^>]*>'` | `alt`; `width`/`height` unless `fill`; a srcset only when candidate URLs differ (`w` + `sizes` responsive, `1x`/`2x` fixed; none under `passthroughLoader`); `fetchpriority="high"` only on the LCP image |
 | Node: `curl -sI -H 'Accept: image/webp' 'localhost:3000/api/_pracht/image?url=%2Fbanner.jpg&w=640&q=75'` | `200`, `content-type: image/webp` |
 | Node: same with `url=https%3A%2F%2Fevil.example%2Fx.jpg` | `4xx` unless it matches `remotePatterns` |
-| Provider, on the production build: `srcset` URLs | `/cdn-cgi/image/…` or `/.netlify/images?…` (these resolve only once deployed; then `curl -sI` one: `200`, `image/*`) |
+| Provider, on the production build: `srcset` URLs | `/cdn-cgi/image/…`, `/.netlify/images?…`, or `/_vercel/image?…` (these resolve only once deployed; then `curl -sI` one: `200`, `image/*`) |
+| Vercel: `jq .images .vercel/output/config.json` | `sizes` covering every `w=` in those URLs |
 | Static variants (no `loader` prop), after `pracht build` + `pracht preview` (Netlify/Vercel: `netlify dev` / `vercel dev`, local runtimes) | content-hashed URLs, WebP except SVG/animated: several → `w` srcset, one → `src` only |
 
 Run `/audit-bundles` or `/audit-seo` if this was part of a performance pass.
@@ -193,7 +198,8 @@ Run `/audit-bundles` or `/audit-seo` if this was part of a performance pass.
 1. Never leave `localOrigin` unset or derive it from the request `Host`.
 2. Allowlist remote hosts with `remotePatterns`; never proxy arbitrary URLs.
 3. When `configureImage()` changes `deviceSizes`/`imageSizes`, pass the same
-   widths as `allowedWidths`, or the endpoint rejects srcset candidates.
+   widths as `allowedWidths` (Node) or `vercelAdapter({ images: { sizes } })`
+   (Vercel), or the optimizer rejects srcset candidates.
 4. Use an immutable one-year `cacheControl` only when every source URL is
    content-addressed.
 

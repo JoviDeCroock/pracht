@@ -1,5 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 
 import {
@@ -45,6 +54,108 @@ module.exports = async (req, res) => {
 
 type VercelRegions = string | string[];
 
+/**
+ * Every width `<Image>` from `@pracht/image` requests with its default
+ * breakpoints: the union of `DEFAULT_IMAGE_SIZES` and `DEFAULT_DEVICE_SIZES`.
+ * Copied rather than imported so the adapter does not depend on
+ * `@pracht/image`; `test/images.test.ts` fails if the two drift.
+ */
+export const VERCEL_DEFAULT_IMAGE_SIZES: readonly number[] = [
+  16, 32, 48, 64, 96, 128, 256, 384, 640, 750, 828, 1080, 1200, 1920, 2048, 3840,
+];
+
+/** A remote source allowed by `images.remotePatterns`; fields are anchored regex strings. */
+export interface VercelImageRemotePattern {
+  protocol?: "http" | "https";
+  hostname: string;
+  port?: string;
+  pathname?: string;
+  search?: string;
+}
+
+/** A local source allowed by `images.localPatterns`; fields are anchored regex strings. */
+export interface VercelImageLocalPattern {
+  pathname?: string;
+  search?: string;
+}
+
+/**
+ * The Build Output API `images` configuration that enables `/_vercel/image`,
+ * the endpoint `vercelLoader` from `@pracht/image` targets.
+ */
+export interface VercelImagesOptions {
+  /**
+   * Widths Vercel may resize to. Defaults to every width `<Image>` requests
+   * with its default breakpoints; list the union of your `deviceSizes` and
+   * `imageSizes` if `configureImage()` changes them.
+   */
+  sizes?: readonly number[];
+  /** External hostnames allowed as sources. Defaults to none. */
+  domains?: readonly string[];
+  remotePatterns?: readonly VercelImageRemotePattern[];
+  /** Local sources allowed. Leave unset to allow every same-deployment path. */
+  localPatterns?: readonly VercelImageLocalPattern[];
+  /** Allowed `q` values (1-100). Leave unset to allow every quality. */
+  qualities?: readonly number[];
+  /** Seconds Vercel caches an optimized image. */
+  minimumCacheTTL?: number;
+  formats?: readonly ("image/avif" | "image/webp")[];
+  dangerouslyAllowSVG?: boolean;
+  contentSecurityPolicy?: string;
+  contentDispositionType?: string;
+}
+
+/** `vercelAdapter({ images })`: `true` writes the defaults. */
+export type VercelImagesOption = boolean | VercelImagesOptions;
+
+function assertIntegerList(
+  name: string,
+  values: readonly number[],
+  min: number,
+  max: number,
+): number[] {
+  const invalid = values.find((value) => !Number.isInteger(value) || value < min || value > max);
+  if (values.length === 0 || invalid !== undefined) {
+    throw new Error(
+      `vercelAdapter({ images: { ${name} } }) must be a non-empty list of integers from ${min} to ${max}` +
+        (invalid !== undefined ? `; got ${JSON.stringify(invalid)}.` : "."),
+    );
+  }
+  return [...new Set(values)].sort((a, b) => a - b);
+}
+
+const VERCEL_IMAGE_ENDPOINT = "/_vercel/image";
+
+/** Whether a built server bundle contains a `/_vercel/image` URL, i.e. uses `vercelLoader`. */
+export function bundleUsesVercelImages(serverDir: string): boolean {
+  if (!existsSync(serverDir)) return false;
+  return readdirSync(serverDir, { recursive: true, withFileTypes: true }).some(
+    (entry) =>
+      entry.isFile() &&
+      /\.m?js$/.test(entry.name) &&
+      readFileSync(join(entry.parentPath, entry.name), "utf-8").includes(VERCEL_IMAGE_ENDPOINT),
+  );
+}
+
+/** The `images` entry of `config.json`, or `undefined` when images are not enabled. */
+export function resolveVercelImagesConfig(
+  images: VercelImagesOption | undefined,
+): Record<string, unknown> | undefined {
+  if (!images) return undefined;
+  const {
+    sizes = VERCEL_DEFAULT_IMAGE_SIZES,
+    domains = [],
+    qualities,
+    ...rest
+  } = images === true ? {} : images;
+  return {
+    ...rest,
+    domains: [...domains],
+    sizes: assertIntegerList("sizes", sizes, 1, Number.MAX_SAFE_INTEGER),
+    ...(qualities ? { qualities: assertIntegerList("qualities", qualities, 1, 100) } : {}),
+  };
+}
+
 export interface VercelBuildOutputOptions {
   /** Vite deploy base. Root-absolute bases become the public output prefix. */
   base?: string;
@@ -52,6 +163,8 @@ export interface VercelBuildOutputOptions {
   frameworkVersion: string;
   functionName?: string;
   headersManifest?: Record<string, Record<string, string>>;
+  /** Written to `config.json` as `images`, enabling `/_vercel/image`. */
+  images?: VercelImagesOption;
   isgManifest: Record<string, ISGManifestEntry>;
   /**
    * Markdown companions the build wrote, relative to dist/client
@@ -97,7 +210,7 @@ export function resolveVercelRuntimeRoutes(agents: PrachtAgentsConfig | undefine
  */
 export function finalizeVercelBuild(
   context: PrachtAdapterBuildContext,
-  options: { functionName?: string; regions?: VercelRegions },
+  options: { functionName?: string; images?: VercelImagesOption; regions?: VercelRegions },
 ): void {
   const { isgManifest, serverEntry } = context;
   // ISG routes deploy as Node serverless functions that re-export
@@ -116,6 +229,7 @@ export function finalizeVercelBuild(
     base: context.base,
     frameworkVersion: context.frameworkVersion,
     functionName: options.functionName,
+    images: options.images,
     isgManifest: { ...isgManifest },
     headersManifest: { ...context.headersManifest },
     markdownFiles: context.markdownFiles.map((file) => file.outputPath),
@@ -138,6 +252,12 @@ export function finalizeVercelBuild(
   });
 
   context.log(`\n  Vercel build output → ${outputPath}\n`);
+  if (!options.images && bundleUsesVercelImages(join(context.root, "dist/server"))) {
+    context.warn(
+      `\n  Warning: the server bundle requests ${VERCEL_IMAGE_ENDPOINT} (vercelLoader), which ` +
+        "Vercel answers 404 without an images config. Set vercelAdapter({ images: true }).\n",
+    );
+  }
   const routeBudget = describeVercelRouteBudget(routeCount);
   if (routeBudget) context.warn(`\n  Warning: ${routeBudget}\n`);
 }
@@ -147,6 +267,7 @@ export function writeVercelBuildOutput({
   frameworkVersion,
   functionName,
   headersManifest = {},
+  images,
   isgManifest,
   markdownFiles = [],
   markdownRoutes = [],
@@ -160,6 +281,7 @@ export function writeVercelBuildOutput({
   pageRoutes = [],
 }: VercelBuildOutputOptions): { outputPath: string; routeCount: number } {
   const deployBase = resolveVercelDeployBase(base);
+  const imagesConfig = resolveVercelImagesConfig(images);
   const outputDir = join(root, ".vercel/output");
   const staticDir = join(outputDir, "static");
   const staticDeployDir = resolveVercelStaticDeployDir(staticDir, deployBase);
@@ -211,7 +333,11 @@ export function writeVercelBuildOutput({
       relative(staticDir, join(staticDeployDir, file)).split(sep).join("/"),
     ),
   });
-  writeFileSync(join(outputDir, "config.json"), `${JSON.stringify(config, null, 2)}\n`, "utf-8");
+  writeFileSync(
+    join(outputDir, "config.json"),
+    `${JSON.stringify(imagesConfig ? { ...config, images: imagesConfig } : config, null, 2)}\n`,
+    "utf-8",
+  );
 
   return { outputPath: ".vercel/output", routeCount: config.routes.length };
 }

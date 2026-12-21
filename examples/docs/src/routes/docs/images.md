@@ -245,6 +245,39 @@ remote_images = ['https://images\.example\.com/.*']
 
 See [Netlify Image CDN](https://docs.netlify.com/build/image-cdn/overview/) for the remaining options.
 
+### Vercel Image Optimization
+
+Use `vercelLoader` in deployments, and enable the optimizer on the Vercel adapter:
+
+```ts [src/routes.ts]
+import { configureImage, passthroughLoader, vercelLoader } from "@pracht/image";
+
+configureImage({
+  loader: import.meta.env.DEV ? passthroughLoader : vercelLoader,
+});
+```
+
+```ts [vite.config.ts]
+import { vercelAdapter } from "@pracht/adapter-vercel";
+
+pracht({ adapter: vercelAdapter({ images: true }) });
+```
+
+`pracht build` writes an `images` entry to `.vercel/output/config.json` that allows every width `<Image>` requests and any image from the same deployment. Deployed images load from `/_vercel/image`; without that entry Vercel answers `404`, and the build warns when the server bundle uses `vercelLoader`.
+
+For remote sources or other settings, pass an object instead of `true`:
+
+```ts [vite.config.ts]
+vercelAdapter({
+  images: {
+    remotePatterns: [{ protocol: "https", hostname: "^images\\.example\\.com$" }],
+    formats: ["image/avif", "image/webp"],
+  },
+});
+```
+
+If `configureImage()` changes `deviceSizes` or `imageSizes`, set `images.sizes` to both lists combined, because Vercel only resizes to listed widths.
+
 ## Remote images
 
 The Node endpoint accepts same-origin URLs only. Allow remote hosts with `remotePatterns`:
@@ -271,7 +304,7 @@ Every redirect destination is checked against the same allowlist.
 | ------ | ----- |
 | Node | Set the same trusted origin on `nodeAdapter({ canonicalOrigin })` and `createImageHandler({ localOrigin })`, then use the default loader |
 | Cloudflare Workers | Use `cloudflareLoader`; `sharp` does not run in Workers |
-| Vercel | `vercelLoader` needs an `images` entry in `.vercel/output/config.json`, which the adapter does not write yet; use `passthroughLoader` with `?pracht` static variants |
+| Vercel | Use `vercelLoader` and set `vercelAdapter({ images: true })` |
 | Netlify | Use `netlifyLoader` and configure `images.remote_images` for remote sources |
 | Static hosting | Use `passthroughLoader` so images render without an optimization backend |
 

@@ -1,4 +1,5 @@
 import type { PrachtAdapter } from "@pracht/core/adapter";
+import type { VercelImagesOption } from "./build-output.ts";
 import {
   captureISGSnapshot,
   createISGRegenerationRequest,
@@ -59,6 +60,17 @@ export interface VercelServerEntryModuleOptions {
   regions?: string | string[];
   /** Vite-resolvable module path exporting `createContext(args)`. */
   createContextFrom?: string;
+}
+
+/** `vercelAdapter()` options. */
+export interface VercelAdapterConfig extends VercelServerEntryModuleOptions {
+  /**
+   * Enable Vercel Image Optimization (`/_vercel/image`) for `vercelLoader`
+   * from `@pracht/image`. `true` allows every width `<Image>` requests and
+   * same-deployment sources; pass an object to allow remote sources or tune
+   * caching and formats.
+   */
+  images?: VercelImagesOption;
 }
 
 /**
@@ -532,7 +544,7 @@ function importBuildModule(specifier: string): Promise<unknown> {
  * pracht({ adapter: vercelAdapter() })
  * ```
  */
-export function vercelAdapter(options: VercelServerEntryModuleOptions = {}): PrachtAdapter {
+export function vercelAdapter(options: VercelAdapterConfig = {}): PrachtAdapter {
   return {
     id: "vercel",
     edge: true,
@@ -553,11 +565,19 @@ export function vercelAdapter(options: VercelServerEntryModuleOptions = {}): Pra
       )) as typeof import("./build-output.ts");
       finalizeVercelBuild(context, {
         functionName: options.functionName ?? "render",
+        images: options.images,
         regions: options.regions,
       });
     },
   };
 }
+
+export type {
+  VercelImageLocalPattern,
+  VercelImageRemotePattern,
+  VercelImagesOption,
+  VercelImagesOptions,
+} from "./build-output.ts";
 
 // The contract the factory returns, re-exported so a value of it can be named
 // from this package alone.

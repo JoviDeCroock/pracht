@@ -5,10 +5,10 @@ import { pracht } from "@pracht/vite-plugin";
 
 type DeployTarget = "cloudflare" | "netlify" | "node" | "vercel";
 
-async function resolveAdapter(target: DeployTarget) {
+async function resolveAdapter(target: DeployTarget, imageBackend: string) {
   if (target === "vercel") {
     const { vercelAdapter } = await import("@pracht/adapter-vercel");
-    return vercelAdapter();
+    return vercelAdapter({ images: imageBackend === "vercel" });
   }
 
   if (target === "cloudflare") {
@@ -36,7 +36,7 @@ export default defineConfig(async () => {
     },
     plugins: [
       pracht({
-        adapter: await resolveAdapter(target),
+        adapter: await resolveAdapter(target, imageBackend),
         // API module paths stay identical across deployment targets so
         // `pracht typegen` produces one stable committed contract. The image
         // route selects its Node or portable implementation behind the

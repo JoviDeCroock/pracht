@@ -1,6 +1,6 @@
 ---
 name: migrate-nextjs
-version: 1.10.5
+version: 1.10.6
 description: |
   Migrate a Next.js app (App or Pages Router) to pracht: pages, layouts,
   middleware, API routes, data fetching, metadata, `next.config` settings,
@@ -277,7 +277,7 @@ working. Loader per target:
 | --- | --- |
 | Node | `createImageHandler()` from `@pracht/image/node` + `sharp` as a runtime dependency; `localOrigin` = the `nodeAdapter({ canonicalOrigin })` value |
 | Cloudflare | `cloudflareLoader` (never bundle `sharp`) |
-| Vercel | `passthroughLoader` + `?pracht&pracht-static` imports (the adapter writes no config for `vercelLoader`) |
+| Vercel | `vercelLoader` + `vercelAdapter({ images: true })`; `next.config` `images.remotePatterns` globs become anchored regexes in `vercelAdapter({ images: { remotePatterns } })` |
 | Netlify | `netlifyLoader` |
 | Static | `passthroughLoader`, or `?pracht&pracht-static` imports for build-time variants |
 

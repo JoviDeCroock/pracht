@@ -1,6 +1,6 @@
 ---
 name: pre-deploy
-version: 1.6.2
+version: 1.6.3
 description: |
   Check a pracht build for production-only failures before deploying to Node,
   Cloudflare Workers, Netlify, Vercel, or a static host: missing env vars,
@@ -183,9 +183,11 @@ gated route must answer a redirect or `401`/`403`.
   fails the deploy).
 - Node ISG `.vc-config.json` files have no `regions` key, or an array of
   concrete region ids (`"all"` is valid only on the edge render function).
-- `@pracht/image/node` in server code, or `vercelLoader` anywhere, is an
-  `error` (the adapter writes no `images` config); use `passthroughLoader`
-  with `?pracht&pracht-static` imports.
+- `@pracht/image/node` in server code is an `error`; use `vercelLoader`.
+  With `vercelLoader`, `.vercel/output/config.json` must have an `images`
+  entry (`vercelAdapter({ images: true })`; the build warns when it is
+  missing) whose `sizes` cover every `w=` in the built pages' `/_vercel/image`
+  URLs, and remote sources must match `domains` or `remotePatterns`.
 - Smoke test: probe a preview deployment URL the user supplies, or mark it
   `unverified`.
 
