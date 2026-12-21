@@ -262,6 +262,7 @@ export {
   type RegisterBlockerOptions,
   type ShouldBlockNavigation,
   type PrachtHydrationState,
+  type PrachtRuntimeProviderProps,
   type ReadonlyURLSearchParams,
   type SearchParamsInit,
   type SetSearchParams,

@@ -441,6 +441,7 @@ export type {
   SerializedRouteError,
   StartAppOptions,
   PrachtHydrationState,
+  PrachtRuntimeProviderProps,
 } from "./runtime.ts";
 export type {
   ISGManifestEntry,

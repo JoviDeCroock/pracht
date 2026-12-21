@@ -1,6 +1,6 @@
 ---
 name: scaffold-tests
-version: 1.3.2
+version: 1.3.3
 description: |
   Set up Vitest for pracht loaders, middleware, and route components — a Node
   project for server code plus a JSDOM or browser-mode project for components
@@ -217,6 +217,9 @@ describe("<route> component", () => {
   imported from the generated `src/pracht-routes.ts` (run `pracht typegen`
   if it is missing).
 - Loaderless route: `data={undefined}` on the provider.
+- Component calls `useShellData()` or `useNavigate()`: the provider does not
+  supply them. `useShellData()` returns `undefined` and `navigate()` does
+  nothing, so assert shell data and navigation in Playwright instead.
 
 ## Step 5: Wire `package.json`
 

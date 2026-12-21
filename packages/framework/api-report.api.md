@@ -198,7 +198,8 @@ PrachtRequestContext: type
 PrachtRuntimeDiagnosticPhase: type
 PrachtRuntimeDiagnostics: interface
 PrachtRuntimeProvider: function
-PrachtRuntimeProvider#1: <TData>(arg1: { children: ComponentChildren; data: TData; params?: RouteParams; routeId: string; routes?: readonly HrefRouteDefinition[]; stateVersion?: number; url: string; isCurrent?: () => boolean; }): <inferred>
+PrachtRuntimeProvider#1: <TData>(arg1: PrachtRuntimeProviderProps<TData>): <inferred>
+PrachtRuntimeProviderProps: type
 PrachtServerEnv: type
 PrefetchFn: interface
 PrefetchStrategy: type
@@ -711,7 +712,8 @@ PrachtHydrationState: interface
 PrachtPublicEnv: type
 PrachtRequestContext: type
 PrachtRuntimeProvider: function
-PrachtRuntimeProvider#1: <TData>(arg1: { children: ComponentChildren; data: TData; params?: RouteParams; routeId: string; routes?: readonly HrefRouteDefinition[]; stateVersion?: number; url: string; isCurrent?: () => boolean; }): <inferred>
+PrachtRuntimeProvider#1: <TData>(arg1: PrachtRuntimeProviderProps<TData>): <inferred>
+PrachtRuntimeProviderProps: type
 PrachtServerEnv: type
 PrefetchFn: interface
 PrefetchStrategy: type
@@ -1275,7 +1277,8 @@ PrachtRequestContext: type
 PrachtRuntimeDiagnosticPhase: type
 PrachtRuntimeDiagnostics: interface
 PrachtRuntimeProvider: function
-PrachtRuntimeProvider#1: <TData>(arg1: { children: ComponentChildren; data: TData; params?: RouteParams; routeId: string; routes?: readonly HrefRouteDefinition[]; stateVersion?: number; url: string; isCurrent?: () => boolean; }): <inferred>
+PrachtRuntimeProvider#1: <TData>(arg1: PrachtRuntimeProviderProps<TData>): <inferred>
+PrachtRuntimeProviderProps: type
 PrachtServerEnv: type
 PrefetchStrategy: type
 PrerenderAppOptions: interface

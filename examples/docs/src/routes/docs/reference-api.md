@@ -87,6 +87,7 @@ Type exports of `@pracht/core` for route, shell, middleware, and API modules.
 | `<Suspense>`, `lazy()` | Code-split a subtree with a fallback. See [Rendering modes](/docs/rendering) |
 | `<ErrorBoundary>` | Catch render errors in a subtree. See [Data loading](/docs/data-loading#scoping-a-boundary-to-a-subtree) |
 | `forwardRef()` | Preact's `forwardRef`, re-exported |
+| `<PrachtRuntimeProvider>` | Route state for hooks rendered outside the app, as in a component test. See [Testing](/docs/recipes/testing#5-test-components-that-use-pracht-hooks) |
 
 ## Loader data
 

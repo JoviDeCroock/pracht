@@ -1,9 +1,9 @@
 ---
 title: Testing
-lead: Test loaders, API routes, and middleware with Vitest and `@pracht/test`, pages with Playwright, and agent flows with `pracht eval`.
+lead: Test loaders, API routes, middleware, and components with Vitest, pages with Playwright, and agent flows with `pracht eval`.
 ---
 
-This recipe sets up Vitest for loaders, API routes, and middleware, and Playwright for pages. Later sections cover capabilities, WebMCP, and agent flows.
+This recipe sets up Vitest for loaders, API routes, middleware, and components, and Playwright for pages. Later sections cover capabilities, WebMCP, and agent flows.
 
 ## 1. Install
 
@@ -232,7 +232,76 @@ await expect(
 ).rejects.toBeInstanceOf(Response);
 ```
 
-## 5. Test pages with Playwright
+## 5. Test components that use pracht hooks
+
+Outside a running app, pracht hooks have no route to read: `useRouteData()` returns `undefined` and `useParams()` returns `{}`. Without a route table, `<Link route>` throws `<Link route=...> must render inside a pracht route tree.` Wrap the component in `PrachtRuntimeProvider` to give it a route, and pass `routes` when it renders a `<Link route>`. The same wrapper works as a Storybook decorator.
+
+The example assumes two routes, `/projects/:slug` and `/projects/:slug/settings`. In a manifest app, `pracht generate route --path /projects/:slug` and `pracht generate route --path /projects/:slug/settings` create them with the ids `projects-slug` and `projects-slug-settings`; run `pracht typegen` afterwards. To test your own component, swap in your route ids, paths, and params.
+
+```sh
+pnpm add -D jsdom @testing-library/preact
+```
+
+```tsx [src/components/project-header.tsx]
+import { Link, useParams, useRouteData, useSearchParams } from "@pracht/core";
+
+export function ProjectHeader() {
+  const { project } = useRouteData<{ project: { name: string } }>();
+  const { slug } = useParams();
+  const tab = useSearchParams().get("tab") ?? "overview";
+
+  return (
+    <header>
+      <h1>{project.name}</h1>
+      <p>Tab: {tab}</p>
+      <Link route="projects-slug-settings" params={{ slug }}>
+        Settings
+      </Link>
+    </header>
+  );
+}
+```
+
+```tsx [src/components/project-header.test.tsx]
+// @vitest-environment jsdom
+import { describe, it, expect } from "vitest";
+import { render, screen } from "@testing-library/preact";
+import { PrachtRuntimeProvider } from "@pracht/core";
+import { routes } from "../pracht-routes";
+import { ProjectHeader } from "./project-header";
+
+describe("ProjectHeader", () => {
+  it("renders the project from route state", () => {
+    render(
+      <PrachtRuntimeProvider
+        routeId="projects-slug"
+        url="/projects/pracht?tab=activity"
+        data={{ project: { name: "Pracht" } }}
+        params={{ slug: "pracht" }}
+        routes={routes}
+      >
+        <ProjectHeader />
+      </PrachtRuntimeProvider>,
+    );
+
+    expect(screen.getByRole("heading").textContent).toBe("Pracht");
+    expect(screen.getByText("Tab: activity")).toBeTruthy();
+    expect(screen.getByRole("link").getAttribute("href")).toBe("/projects/pracht/settings");
+  });
+});
+```
+
+| Prop | Meaning |
+| --- | --- |
+| `routeId` | The route the component renders under. `useRouteData(id)` must name it |
+| `url` | Path and query string, read by `useLocation()` and `useSearchParams()` |
+| `data` | What `useRouteData()` returns. Pass `undefined` for a route without a loader |
+| `params` | What `useParams()` returns. Defaults to `{}` |
+| `routes` | The route table `<Link route>` builds hrefs from: `routes` in `src/pracht-routes.ts`, written by `pracht typegen` |
+
+The provider holds route state only. `useNavigate()` returns a function that does nothing, and `useShellData()` returns `undefined`. `useSearch()` returns the raw query strings, not the values a route's `search` schema parses. Test navigation, shell data, and parsed search values in Playwright.
+
+## 6. Test pages with Playwright
 
 Playwright covers what unit tests cannot: hydration and client routing.
 
