@@ -389,6 +389,11 @@ export interface Session {
   ): Promise<void>;
   /** Wait for background work (`waitUntil`, ISG regeneration) to finish. */
   settle(): Promise<void>;
+  /**
+   * Stop serving, then wait for background work, as a graceful shutdown
+   * does: a regeneration a row left running must not write into the static
+   * directory while the suite removes it.
+   */
   close(): Promise<void>;
 }
 
@@ -446,7 +451,10 @@ function nodeSession(
     fetch: (path, init) => fetch(`${base}${path}`, init),
     disconnect: (path, init, working) => socketDisconnect(port, path, init, working),
     settle,
-    close: () => closeServer(server),
+    close: async () => {
+      await closeServer(server);
+      await settle();
+    },
   }));
 }
 
@@ -501,7 +509,9 @@ export async function startNode(fixture: Fixture, output: StaticOutput): Promise
     "node",
     (req, res) => void handler(req, res),
     async () => {
-      await handler.drain(5_000);
+      if (!(await handler.drain(5_000))) {
+        throw new Error(`${handler.pending} background task(s) still running after 5s.`);
+      }
     },
   );
 }
