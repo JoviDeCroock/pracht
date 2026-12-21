@@ -376,6 +376,15 @@ describe("createCapabilityHost request budget", () => {
       ).toThrow(/createCapabilityHost\(\{ loaderTimeoutMs \}\) must be a positive number/);
     },
   );
+
+  it.each([0, "", "false", null])("rejects requireSameOrigin %j at construction", (value) => {
+    expect(() =>
+      createCapabilityHost({
+        capabilities: { "notes.search": searchCapability() },
+        requireSameOrigin: value as unknown as boolean,
+      }),
+    ).toThrow(/createCapabilityHost\(\{ requireSameOrigin \}\) must be a boolean/);
+  });
 });
 
 describe("createCapabilityHost remote MCP", () => {

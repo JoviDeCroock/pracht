@@ -420,6 +420,18 @@ describe("API CSRF / same-origin enforcement", () => {
 
     expect(response.status).toBe(200);
   });
+
+  // The check is read for truthiness, so `0` would silently turn it off.
+  it.each([0, "", "false"])("rejects api.requireSameOrigin %j", (value) => {
+    expect(() =>
+      resolveApp(
+        defineApp({
+          api: { requireSameOrigin: value as unknown as boolean },
+          routes: [route("/", "./routes/home.tsx")],
+        }),
+      ),
+    ).toThrow(/defineApp\(\{ api\.requireSameOrigin \}\) must be a boolean/);
+  });
 });
 
 /**

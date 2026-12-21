@@ -1,5 +1,5 @@
 {
-  "prachtGraphVersion": 2,
+  "prachtGraphVersion": 3,
   "mode": "manifest",
   "routes": [
     {
@@ -15,7 +15,8 @@
       "revalidate": null,
       "shell": "marketing",
       "shellFile": "./shells/marketing.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "file": "./routes/agents.tsx",
@@ -30,7 +31,8 @@
       "revalidate": null,
       "shell": "marketing",
       "shellFile": "./shells/marketing.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
@@ -46,7 +48,8 @@
       "revalidate": null,
       "shell": "app",
       "shellFile": "./shells/app.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
@@ -62,7 +65,8 @@
       "revalidate": null,
       "shell": "app",
       "shellFile": "./shells/app.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
@@ -78,7 +82,8 @@
       "revalidate": null,
       "shell": "app",
       "shellFile": "./shells/app.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
@@ -94,7 +99,8 @@
       "revalidate": null,
       "shell": "app",
       "shellFile": "./shells/app.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
@@ -110,7 +116,8 @@
       "revalidate": null,
       "shell": "app",
       "shellFile": "./shells/app.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "file": "./routes/blog-post.tsx",
@@ -125,7 +132,8 @@
       "revalidate": null,
       "shell": "marketing",
       "shellFile": "./shells/marketing.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
@@ -141,7 +149,8 @@
       "revalidate": null,
       "shell": "marketing",
       "shellFile": "./shells/marketing.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     },
     {
       "file": "./routes/pricing.tsx",
@@ -156,7 +165,8 @@
       "revalidate": null,
       "shell": "marketing",
       "shellFile": "./shells/marketing.tsx",
-      "speculation": null
+      "speculation": null,
+      "streaming": null
     }
   ],
   "api": [
@@ -542,6 +552,89 @@
   "mcpEndpoint": "/mcp",
   "mcpAuthenticated": false,
   "mcpAuth": null,
+  "webBotAuth": {
+    "directories": [],
+    "keys": [
+      {
+        "agent": "demo-agent.launchpad",
+        "kid": "GVwzxTGcVsE42I1V9VimX851tdmIsybCyhv4Cy0rYQs",
+        "x": "Z9G_yWTMVrKrgm2PLrAXxDgGmRVEuft7oHn4dNh_ku8"
+      }
+    ],
+    "policy": "observe",
+    "requireComponents": []
+  },
+  "confirmationMode": "human",
+  "middlewareChains": {
+    "api": [],
+    "capability agent.brief": [],
+    "capability agent.brief via network": [],
+    "capability agent.whoami": [],
+    "capability agent.whoami via network": [],
+    "capability projects.archive": [],
+    "capability projects.archive via network": [],
+    "capability projects.create": [
+      {
+        "name": "rateLimit",
+        "module": "./middleware/rate-limit.ts"
+      }
+    ],
+    "capability projects.create via network": [
+      {
+        "name": "rateLimit",
+        "module": "./middleware/rate-limit.ts"
+      }
+    ],
+    "capability projects.deploy": [
+      {
+        "name": "rateLimit",
+        "module": "./middleware/rate-limit.ts"
+      }
+    ],
+    "capability projects.deploy via network": [
+      {
+        "name": "rateLimit",
+        "module": "./middleware/rate-limit.ts"
+      }
+    ],
+    "capability projects.search": [],
+    "capability projects.search via network": [],
+    "route /": [],
+    "route /agents": [],
+    "route /app": [
+      {
+        "name": "auth",
+        "module": "./middleware/auth.ts"
+      }
+    ],
+    "route /app/approvals": [
+      {
+        "name": "auth",
+        "module": "./middleware/auth.ts"
+      }
+    ],
+    "route /app/audit": [
+      {
+        "name": "auth",
+        "module": "./middleware/auth.ts"
+      }
+    ],
+    "route /app/projects/:projectId": [
+      {
+        "name": "auth",
+        "module": "./middleware/auth.ts"
+      }
+    ],
+    "route /app/settings": [
+      {
+        "name": "auth",
+        "module": "./middleware/auth.ts"
+      }
+    ],
+    "route /blog/:slug": [],
+    "route /playground": [],
+    "route /pricing": []
+  },
   "constraints": [
     {
       "kind": "require-middleware",

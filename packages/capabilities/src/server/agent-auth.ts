@@ -44,12 +44,93 @@ const ED25519_PUBLIC_KEY_BYTES = 32;
 /** Components whose value `@target-uri` already contains. */
 const TARGET_URI_PARTS = new Set(["@authority", "@scheme", "@path", "@query"]);
 
+/** Covered components every signature must name, whatever the app requires (draft §4.2.1). */
+const ALWAYS_REQUIRED_COMPONENTS = ["@authority"];
+
 /** Whether a signature's covered components include `required`. */
 function coversComponent(components: readonly string[], required: string): boolean {
   return (
     components.includes(required) ||
     (TARGET_URI_PARTS.has(required) && components.includes("@target-uri"))
   );
+}
+
+/**
+ * Whether every signature the verifier accepts under `requireComponents`
+ * also covers `component`.
+ */
+export function requireComponentsImply(
+  requireComponents: readonly string[],
+  component: string,
+): boolean {
+  return coversComponent([...ALWAYS_REQUIRED_COMPONENTS, ...requireComponents], component);
+}
+
+/**
+ * `requireComponents` reduced to what it adds to the verifier's own rules:
+ * sorted, deduplicated, and without an entry that another entry or the
+ * always-required `@authority` already implies. Two lists with the same
+ * canonical form accept exactly the same signatures.
+ */
+export function canonicalRequireComponents(requireComponents: readonly string[]): string[] {
+  const unique = [...new Set(requireComponents)].sort();
+  return unique.filter(
+    (component) =>
+      !requireComponentsImply(
+        unique.filter((other) => other !== component),
+        component,
+      ),
+  );
+}
+
+/**
+ * The origins whose key directories the verifier will fetch: it only follows
+ * an https `Signature-Agent`, and compares origins, so a path, a trailing
+ * slash or a non-https entry trusts nothing more.
+ */
+export function trustedDirectoryOrigins(directories: readonly string[] | undefined): string[] {
+  const origins = new Set<string>();
+  for (const directory of directories ?? []) {
+    const origin = normalizeOrigin(directory);
+    if (origin?.startsWith("https://")) origins.add(origin);
+  }
+  return [...origins].sort();
+}
+
+/**
+ * The static key each `keyid` resolves to, in the order `resolveStaticKey`
+ * searches: the first entry with a matching kid wins, so a later entry with
+ * the same kid is never used and is left out here.
+ */
+export async function staticKeyBindings(
+  keys: readonly WebBotAuthStaticKey[] | undefined,
+): Promise<StaticKeyBinding[]> {
+  const bindings = new Map<string, StaticKeyBinding>();
+  for await (const binding of staticKeyCandidates(keys)) {
+    if (!bindings.has(binding.kid)) bindings.set(binding.kid, binding);
+  }
+  return [...bindings.values()];
+}
+
+interface StaticKeyBinding {
+  kid: string;
+  x: string;
+  agent: string | null;
+}
+
+/**
+ * Each configured static key with the `keyid` it answers to, in configured
+ * order, skipping entries without key material. The kid falls back to the
+ * key's JWK thumbprint, computed only when the caller reaches that entry.
+ */
+async function* staticKeyCandidates(
+  keys: readonly WebBotAuthStaticKey[] | undefined,
+): AsyncGenerator<StaticKeyBinding> {
+  for (const key of keys ?? []) {
+    if (typeof key.x !== "string" || key.x === "") continue;
+    const kid = key.kid ?? (await ed25519JwkThumbprint(key.x));
+    yield { kid, x: key.x, agent: key.agent ?? null };
+  }
 }
 const ED25519_JWK_X_RE = /^[A-Za-z0-9_-]{43}$/;
 
@@ -74,7 +155,8 @@ export function hasWebBotAuthIdentitySource(config: WebBotAuthConfig | undefined
   );
 }
 
-function hasUsableStaticAgentKey(key: WebBotAuthStaticKey): boolean {
+/** Whether a static key's `x` is a well-formed raw Ed25519 public key. */
+export function hasUsableStaticAgentKey(key: WebBotAuthStaticKey): boolean {
   if (typeof key.x !== "string" || !ED25519_JWK_X_RE.test(key.x)) return false;
   try {
     return base64UrlDecode(key.x).byteLength === ED25519_PUBLIC_KEY_BYTES;
@@ -321,12 +403,8 @@ async function resolveStaticKey(
   keys: WebBotAuthStaticKey[] | undefined,
   keyId: string,
 ): Promise<ResolvedAgentKey | null> {
-  for (const key of keys ?? []) {
-    if (typeof key.x !== "string" || key.x === "") continue;
-    const kid = key.kid ?? (await ed25519JwkThumbprint(key.x));
-    if (kid === keyId) {
-      return { keyId, x: key.x, agent: key.agent ?? null };
-    }
+  for await (const { kid, x, agent } of staticKeyCandidates(keys)) {
+    if (kid === keyId) return { keyId, x, agent };
   }
   return null;
 }
@@ -458,7 +536,9 @@ async function verifyAgentSignatureUnsafe(
 
     // Required covered components: @authority always; signature-agent
     // whenever the header is present (draft §4.2.1).
-    if (!member.components.includes("@authority")) continue;
+    if (!ALWAYS_REQUIRED_COMPONENTS.every((component) => member.components.includes(component))) {
+      continue;
+    }
     if (signatureAgentHeader && !member.components.includes("signature-agent")) continue;
     // App-required components bind the signature to this request target.
     if (
@@ -482,9 +562,7 @@ async function verifyAgentSignatureUnsafe(
     let resolvedFromDirectory = false;
     let agentDomain = key?.agent ?? null;
     if (!key && agentUrl) {
-      const allowed = (options.directories ?? []).some(
-        (directory) => normalizeOrigin(directory) === agentUrl.origin,
-      );
+      const allowed = trustedDirectoryOrigins(options.directories).includes(agentUrl.origin);
       if (allowed) {
         const directoryKeys = await fetchAgentDirectory(
           agentUrl.origin,

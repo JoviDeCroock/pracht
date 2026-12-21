@@ -44,10 +44,11 @@ do" has a canonical answer that is not the raw code diff.
 
   ```
   + route /pricing  render=isg  shell=public  middleware=[]  (4.2kb gz / 25.0kb limit)
-  ~ route /dashboard  middleware: [auth] → [auth, audit]
+  ~ middleware route /dashboard  [auth] → [auth, audit]
   - route /legacy
   + api   /api/webhooks/stripe  methods=[POST]
   ! capability notes.purge  now exposed via mcp — reachable by agents
+  ! middleware api  [auth] → []
   ~ capability notes.search  HTTP path /api/capabilities/notes/search → /api/search
   + constraint require-middleware /app/**  middleware=["auth"]
   ```
@@ -55,7 +56,7 @@ do" has a canonical answer that is not the raw code diff.
 - Capability lines answer the question a route diff cannot: **did this change
   widen what agents can reach?** A `!` marks a widening — a new exposure, a
   `destructive` capability reclassified out of the confirmation flow, an
-  `agentPolicy` downgraded from `require`, middleware dropped, or an input schema
+  `agentPolicy` downgraded from `require`, or an input schema
   that now accepts more than it did (a dropped `required` field, an opened
   `additionalProperties`, a raised or removed bound, including nested ones like
   `input.limit: maximum raised (50 → 5000)`). Narrowings and removals stay quiet.
@@ -67,6 +68,88 @@ do" has a canonical answer that is not the raw code diff.
   when at least one declared destructive MCP capability can actually be served.
   When anything widened, `--markdown` puts a callout above the diff instead of
   leaving it to be spotted in the fence.
+
+- Access is compared by its *effective* value, never by how it is written.
+  `agentPolicy` is the explicit value, else the snapshot's
+  `webBotAuth.policy`, else `observe`; spelling out the inherited value is no
+  change, and an explicit `observe` under a `require` default is
+  `policy-weakened`. Per-tool MCP scopes (`expose.mcp.scopes`) are compared
+  only while the capability stays on the `mcp` transport, and a dropped scope
+  is `!` only when `agents.mcp.auth.requiredScopes` no longer requires it.
+
+- Middleware is compared per request entry point, as the chain the runtime
+  runs (`GraphSnapshot.middlewareChains`, built by
+  `effectiveMiddlewareChains`): `route <path>` with group middleware ahead of
+  the route's own (only the first declared of several routes with the same
+  pattern, since the router never reaches the others), `notFound` when the
+  app has a custom page, `api` for every API route, `capability <name>` for
+  the capability's own chain (what direct invocation runs), and
+  `capability <name> via network`, which is `api.middleware` followed by the
+  own chain, present only while the capability is exposed over HTTP or is an
+  MCP tool `isMcpToolServed` says the endpoint serves. Every entry point is
+  recorded, empty chains included, so a key's absence means the entry point
+  does not exist: a network chain that disappears with its transport, or a
+  deleted not-found page (`GraphDiff.notFoundChange`, a `- notFound` line),
+  is not a stripped guard. Each entry carries its registered module path. A
+  chain entry whose name is unregistered or whose module is not a non-empty
+  string fails graph resolution with an error naming the entry point and the
+  middleware. Capabilities whose contract could not be read have no entry
+  point.
+
+- App-level access settings that no route or capability entry carries are
+  `config` lines (`GraphDiff.configChanges`, `FieldChange`s keyed by their
+  `defineApp()` path): `api.requireSameOrigin`,
+  `agents.webBotAuth.{policy,keys,directories,requireComponents}`,
+  `agents.mcp.allowedOrigins`, and `agents.confirmation.mode`. They live in
+  the snapshot as `AccessSnapshot`, built by one function
+  (`canonicalAccess`) for writing, reading and diffing: unordered lists
+  sorted, defaults omitted, Web Bot Auth keys as `{kid, agent?, x}` deduped by
+  kid the way `resolveStaticKey` resolves them (first match wins, kid defaults
+  to the JWK thumbprint), directories as https origins, and
+  `requireComponents` minus anything another entry or the always-required
+  `@authority` implies. Those Web Bot Auth rules are exported from
+  `@pracht/capabilities/server/internal` so the CLI and the verifier cannot
+  drift. `plan` fails on key material the verifier could not use (an unset
+  env var) instead of recording it as absent.
+
+- A `middleware` line (`GraphDiff.middlewareChanges`) for an entry point
+  both sides have is `!` unless the new chain is the old one, entry for entry
+  (name and module), with entries appended: a removal, a reorder, an entry
+  inserted ahead of an existing one, or a module swapped behind a name can
+  each let a request past a guard. A snapshot diff cannot tell a rename from
+  a new entry point, so when a change removes a route, page or capability
+  with middleware, every added route or capability missing any of that
+  middleware is flagged too (`replaces` on the change:
+  `! middleware route /team/:slug  added without [auth], which removed route
+  /team/:id had`). An added route is compared only with a removed route of
+  the same pattern when there is one (`:param` names erased), else with every
+  unpaired removal. A `!` on a config line marks a dropped
+  guard or a newly trusted party: the same-origin check off, `require`
+  relaxed, a required component no longer implied, `human` confirmation
+  dropped, or a key, directory or browser origin not trusted before. A key
+  counts as new when its kid, agent label or `x` differs.
+
+- `plan` compares declared configuration per entry point: it is a review aid,
+  not a proof of access. It does not model middleware implementation changes
+  behind an unchanged module path, precedence between overlapping route
+  patterns (`/:section/me` vs `/team/:id`), or production-only config (the
+  graph server runs in development mode, so `!import.meta.env.PROD` reads as
+  `false`).
+
+- A base snapshot that exists at the ref but cannot be read or parsed fails
+  `plan` with an error; only a missing file is `baseStatus: "no-snapshot"`.
+
+- Snapshot format 3 (`ACCESS_RECORDED_SNAPSHOT_VERSION`) is the first that
+  records access config and middleware chains. Against an older base,
+  `diffGraphSnapshots` sets `accessUnrecorded`, emits no `configChanges`,
+  compares only route and capability middleware, by name, prints an
+  `! access baseline unrecorded` line, and never reports `identical`. Unknown
+  is not widened: `accessUnrecorded` alone leaves `widensAgentSurface` false,
+  and the text footer and markdown callout say access changes are unknown
+  instead. The version bump also marks every older committed snapshot stale,
+  so upgrading apps refresh it once. Not tracked yet:
+  `webBotAuth.clockSkewSeconds` / `maxLifetimeSeconds` and
+  `agents.confirmation.ttlSeconds` / `singleUse`.
 
 - `--markdown` emits the same diff fenced for a PR comment; `--json` is the full
   structured payload (`PlanReport`). Per-route gzip sizes are annotated when the
