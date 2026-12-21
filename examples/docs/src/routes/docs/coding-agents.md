@@ -231,13 +231,13 @@ Pracht plan (base: origin/main)
 + constraint require-middleware /app/**  middleware=["auth"]
 ```
 
-The diff lists only what changed: routes, API endpoints, capabilities, constraints, access settings (`api` and `agents` in `defineApp()`), and middleware chains, each in run order for a route, the `notFound` page, API routes, or a capability. `--markdown` formats it for a PR comment.
+The diff lists only what changed: routes, API endpoints, capabilities, constraints, access settings (`api` and `agents` in `defineApp()`), and middleware chains in run order per route, `notFound` page, API routes, and capability (called directly, and over HTTP or MCP with `api.middleware` first). `--markdown` formats it for a PR comment.
 
 `pracht verify` fails when the committed snapshot is stale and tells you to run `pracht plan --write`.
 
-Access settings are recorded as `pracht dev` resolves them, so review two things in the code diff: build-mode-dependent values (`requireSameOrigin: !import.meta.env.PROD`), and edits inside an unchanged middleware module.
+The plan compares declared configuration per entry point: a review aid, not a proof of access. Check the code diff for middleware module edits, overlapping-route precedence (`/:section/me` vs `/team/:id`), and production-only values (`requireSameOrigin: !import.meta.env.PROD`).
 
-Against a snapshot from before access settings were recorded, the plan prints `! access baseline unrecorded` (`diff.accessUnrecorded`) and says access changes are unknown. Commit a fresh `pracht plan --write` on its own first.
+Against an older snapshot that recorded no access settings, the plan prints `! access baseline unrecorded` (`diff.accessUnrecorded`). Commit a fresh `pracht plan --write` on its own first.
 
 ### Lines marked `!`
 
@@ -245,10 +245,10 @@ A `!` marks a change that widened what agents can reach or weakened a guard:
 
 - a new exposure
 - a `destructive` capability reclassified out of the confirmation flow
-- an `agentPolicy` or `agents.webBotAuth.policy` downgraded from `require`, judged by the policy each capability actually enforces
-- a middleware chain entry dropped, reordered, inserted ahead of another, or pointed at another module
+- an effective `agentPolicy` or `agents.webBotAuth.policy` downgraded from `require`
+- a middleware chain entry dropped, reordered, inserted ahead of another, or pointed at another module, or an added route or capability missing middleware a removed one ran
 - a removed `requiredScopes` entry, or a per-tool `expose.mcp.scopes` entry that no longer applies
-- a newly trusted party: an OAuth authorization server, a Web Bot Auth directory, an `agents.mcp.allowedOrigins` entry, or a Web Bot Auth key with a new `kid`, `agent`, or `x`
+- a newly trusted OAuth authorization server, Web Bot Auth key or directory, or `agents.mcp.allowedOrigins` entry
 - `api.requireSameOrigin` turned off, `agents.confirmation.mode` switched away from `"human"`, or a looser Web Bot Auth `requireComponents`
 - an input schema that accepts more: a removed `required` field, an opened `additionalProperties`, or a raised bound, including nested ones (`input.limit: maximum raised (50 → 5000)`)
 - enabling `agents.mcp`, or `agents.mcp.destructive` once a destructive MCP tool can be served

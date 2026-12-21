@@ -80,16 +80,21 @@ do" has a canonical answer that is not the raw code diff.
 - Middleware is compared per request entry point, as the chain the runtime
   runs (`GraphSnapshot.middlewareChains`, built by
   `effectiveMiddlewareChains`): `route <path>` with group middleware ahead of
-  the route's own, `notFound`, `api` for every API route, and
-  `capability <name>`, which is `api.middleware` followed by the capability's
-  own chain when it is served over HTTP or MCP (both dispatch through
-  `handleCapabilityRequest`) and its own chain alone when it is private. Each
-  entry carries its registered module path. A chain entry whose name is
-  unregistered or whose module is not a non-empty string fails graph
-  resolution with an error naming the entry point and the middleware.
-  `middleware` lines (`GraphDiff.middlewareChanges`) cover entry points both
-  sides have; added or removed routes and capabilities, and capabilities
-  whose contract could not be read, are left to their own lines.
+  the route's own (only the first declared of several routes with the same
+  pattern, since the router never reaches the others), `notFound` when the
+  app has a custom page, `api` for every API route, `capability <name>` for
+  the capability's own chain (what direct invocation runs), and
+  `capability <name> via network`, which is `api.middleware` followed by the
+  own chain, present only while the capability is exposed over HTTP or is an
+  MCP tool `isMcpToolServed` says the endpoint serves. Every entry point is
+  recorded, empty chains included, so a key's absence means the entry point
+  does not exist: a network chain that disappears with its transport, or a
+  deleted not-found page (`GraphDiff.notFoundChange`, a `- notFound` line),
+  is not a stripped guard. Each entry carries its registered module path. A
+  chain entry whose name is unregistered or whose module is not a non-empty
+  string fails graph resolution with an error naming the entry point and the
+  middleware. Capabilities whose contract could not be read have no entry
+  point.
 
 - App-level access settings that no route or capability entry carries are
   `config` lines (`GraphDiff.configChanges`, `FieldChange`s keyed by their
@@ -107,17 +112,32 @@ do" has a canonical answer that is not the raw code diff.
   drift. `plan` fails on key material the verifier could not use (an unset
   env var) instead of recording it as absent.
 
-- A `middleware` line is `!` unless the new chain is the old one, entry for
-  entry (name and module), with entries appended: a removal, a reorder, an
-  entry inserted ahead of an existing one, or a module swapped behind a name
-  can each let a request past a guard. A `!` on a config line marks a dropped
+- A `middleware` line (`GraphDiff.middlewareChanges`) for an entry point
+  both sides have is `!` unless the new chain is the old one, entry for entry
+  (name and module), with entries appended: a removal, a reorder, an entry
+  inserted ahead of an existing one, or a module swapped behind a name can
+  each let a request past a guard. A snapshot diff cannot tell a rename from
+  a new entry point, so when a change removes a route, page or capability
+  with middleware, every added route or capability missing any of that
+  middleware is flagged too (`replaces` on the change:
+  `! middleware route /team/:slug  added without [auth], which removed route
+  /team/:id had`). An added route is compared only with a removed route of
+  the same pattern when there is one (`:param` names erased), else with every
+  unpaired removal. A `!` on a config line marks a dropped
   guard or a newly trusted party: the same-origin check off, `require`
   relaxed, a required component no longer implied, `human` confirmation
   dropped, or a key, directory or browser origin not trusted before. A key
-  counts as new when its kid, agent label or `x` differs. Middleware
-  implementation changes behind an unchanged path, and values that depend on
-  the build mode (the graph server runs in development mode), are outside the
-  graph.
+  counts as new when its kid, agent label or `x` differs.
+
+- `plan` compares declared configuration per entry point: it is a review aid,
+  not a proof of access. It does not model middleware implementation changes
+  behind an unchanged module path, precedence between overlapping route
+  patterns (`/:section/me` vs `/team/:id`), or production-only config (the
+  graph server runs in development mode, so `!import.meta.env.PROD` reads as
+  `false`).
+
+- A base snapshot that exists at the ref but cannot be read or parsed fails
+  `plan` with an error; only a missing file is `baseStatus: "no-snapshot"`.
 
 - Snapshot format 3 (`ACCESS_RECORDED_SNAPSHOT_VERSION`) is the first that
   records access config and middleware chains. Against an older base,

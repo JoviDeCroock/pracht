@@ -210,14 +210,16 @@ A non-zero `plan` exit means "cannot answer": quote the error.
 | `diff.accessUnrecorded: true` | The base snapshot predates access recording: report `api.middleware`, `notFound` middleware, middleware module paths, and `agents` trust changes as "cannot answer" and judge them from `git diff <target-ref> -- src` per Step 2. It does not set `widensAgentSurface` |
 | `diff.widensAgentSurface` | Headline answer |
 | `diff.capabilityChanges[]` with `severity: "warn"` | New exposure, destructive reclassification, downgraded effective `agentPolicy`, a per-tool MCP scope no longer required anywhere, loosened input schema |
-| `diff.middlewareChanges[]` with `loosened: true` | The chain a route, the `notFound` page, API routes, or a capability runs (`api.middleware` first for a served capability) lost an entry, was reordered, gained one ahead of an existing entry, or now runs another module under the same name |
+| `diff.middlewareChanges[]` with `loosened: true` | The chain a route, the `notFound` page, API routes, a capability (`capability <name>`, direct calls) or its HTTP/MCP dispatch (`capability <name> via network`, `api.middleware` first) runs lost an entry, was reordered, gained one ahead of an existing entry, or runs another module under the same name; with `replaces`, an added entry point lacks middleware a removed one ran (possibly a rename) |
 | `diff.mcpEndpointChange`, `mcpDestructiveChange`, `mcpAuthenticationChange`, `mcpAuthChanges` | Endpoint enabled, destructive switch, OAuth removed, required scope removed, new trusted issuer |
 | `diff.configChanges[]` on a `!` line | `api.requireSameOrigin` off, `agents.webBotAuth.policy` relaxed from `require`, a new or changed Web Bot Auth key or directory, a `requireComponents` entry no longer implied, a new `agents.mcp.allowedOrigins` entry, `agents.confirmation.mode` no longer `human` |
 
 Re-judge every changed guard per Step 2, and report every widening with
-before/after. `plan` records settings with their development-mode values and
-cannot see edits inside a middleware module, so read the source diff for any
-`import.meta.env` branch in access config and for changed middleware files.
+before/after. `plan` compares declared configuration per entry point: a review
+aid, not a proof of access. Read the source diff for what it does not model:
+edits inside a middleware module, precedence between overlapping routes
+(`/:section/me` vs `/team/:id`), and production-only config such as an
+`import.meta.env` branch.
 
 ## Step 9: The no-agent-surface case
 

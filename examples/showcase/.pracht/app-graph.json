@@ -35,13 +35,20 @@
       "streaming": null
     },
     {
-      "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
+      "capabilities": [
+        "projects.search",
+        "projects.create",
+        "projects.deploy",
+        "agent.whoami"
+      ],
       "file": "./routes/dashboard.tsx",
       "hydration": null,
       "id": "dashboard",
       "loaderCache": null,
       "loaderFile": null,
-      "middleware": ["auth"],
+      "middleware": [
+        "auth"
+      ],
       "path": "/app",
       "prefetch": null,
       "render": "ssr",
@@ -52,13 +59,20 @@
       "streaming": null
     },
     {
-      "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
+      "capabilities": [
+        "projects.search",
+        "projects.create",
+        "projects.deploy",
+        "agent.whoami"
+      ],
       "file": "./routes/approvals.tsx",
       "hydration": null,
       "id": "approvals",
       "loaderCache": null,
       "loaderFile": null,
-      "middleware": ["auth"],
+      "middleware": [
+        "auth"
+      ],
       "path": "/app/approvals",
       "prefetch": null,
       "render": "ssr",
@@ -69,13 +83,20 @@
       "streaming": null
     },
     {
-      "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
+      "capabilities": [
+        "projects.search",
+        "projects.create",
+        "projects.deploy",
+        "agent.whoami"
+      ],
       "file": "./routes/audit.tsx",
       "hydration": null,
       "id": "audit",
       "loaderCache": null,
       "loaderFile": null,
-      "middleware": ["auth"],
+      "middleware": [
+        "auth"
+      ],
       "path": "/app/audit",
       "prefetch": null,
       "render": "ssr",
@@ -86,13 +107,20 @@
       "streaming": null
     },
     {
-      "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
+      "capabilities": [
+        "projects.search",
+        "projects.create",
+        "projects.deploy",
+        "agent.whoami"
+      ],
       "file": "./routes/project.tsx",
       "hydration": null,
       "id": "project",
       "loaderCache": null,
       "loaderFile": null,
-      "middleware": ["auth"],
+      "middleware": [
+        "auth"
+      ],
       "path": "/app/projects/:projectId",
       "prefetch": null,
       "render": "ssr",
@@ -103,13 +131,20 @@
       "streaming": null
     },
     {
-      "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
+      "capabilities": [
+        "projects.search",
+        "projects.create",
+        "projects.deploy",
+        "agent.whoami"
+      ],
       "file": "./routes/settings.tsx",
       "hydration": null,
       "id": "settings",
       "loaderCache": null,
       "loaderFile": null,
-      "middleware": ["auth"],
+      "middleware": [
+        "auth"
+      ],
       "path": "/app/settings",
       "prefetch": null,
       "render": "spa",
@@ -136,7 +171,12 @@
       "streaming": null
     },
     {
-      "capabilities": ["projects.search", "projects.create", "projects.deploy", "agent.whoami"],
+      "capabilities": [
+        "projects.search",
+        "projects.create",
+        "projects.deploy",
+        "agent.whoami"
+      ],
       "file": "./routes/playground.tsx",
       "hydration": null,
       "id": "playground",
@@ -173,31 +213,42 @@
     {
       "file": "/src/api/admin/approvals.ts",
       "hasDefaultHandler": false,
-      "methods": ["GET", "POST"],
+      "methods": [
+        "GET",
+        "POST"
+      ],
       "path": "/api/admin/approvals"
     },
     {
       "file": "/src/api/auth/login.ts",
       "hasDefaultHandler": false,
-      "methods": ["POST"],
+      "methods": [
+        "POST"
+      ],
       "path": "/api/auth/login"
     },
     {
       "file": "/src/api/auth/logout.ts",
       "hasDefaultHandler": false,
-      "methods": ["POST"],
+      "methods": [
+        "POST"
+      ],
       "path": "/api/auth/logout"
     },
     {
       "file": "/src/api/demo/reset.ts",
       "hasDefaultHandler": false,
-      "methods": ["POST"],
+      "methods": [
+        "POST"
+      ],
       "path": "/api/demo/reset"
     },
     {
       "file": "/src/api/health.ts",
       "hasDefaultHandler": false,
-      "methods": ["GET"],
+      "methods": [
+        "GET"
+      ],
       "path": "/api/health"
     }
   ],
@@ -234,11 +285,17 @@
             }
           }
         },
-        "required": ["tools", "rules"]
+        "required": [
+          "tools",
+          "rules"
+        ]
       },
       "source": "./capabilities/agent-brief.ts",
       "title": "Agent operating brief",
-      "transports": ["http", "mcp"]
+      "transports": [
+        "http",
+        "mcp"
+      ]
     },
     {
       "agentPolicy": null,
@@ -269,11 +326,18 @@
             "type": "string"
           }
         },
-        "required": ["verified", "policy"]
+        "required": [
+          "verified",
+          "policy"
+        ]
       },
       "source": "./capabilities/agent-whoami.ts",
       "title": "Who am I",
-      "transports": ["http", "mcp", "webmcp"],
+      "transports": [
+        "http",
+        "mcp",
+        "webmcp"
+      ],
       "webmcpRoutes": [
         "/playground",
         "/app",
@@ -302,7 +366,9 @@
             "description": "Shown to the reviewer in the approval inbox."
           }
         },
-        "required": ["projectId"],
+        "required": [
+          "projectId"
+        ],
         "additionalProperties": false
       },
       "middleware": [],
@@ -320,11 +386,16 @@
             "type": "string"
           }
         },
-        "required": ["archived", "projectId"]
+        "required": [
+          "archived",
+          "projectId"
+        ]
       },
       "source": "./capabilities/projects-archive.ts",
       "title": "Archive project",
-      "transports": ["http"]
+      "transports": [
+        "http"
+      ]
     },
     {
       "agentPolicy": null,
@@ -348,14 +419,21 @@
           },
           "environment": {
             "type": "string",
-            "enum": ["production", "preview"],
+            "enum": [
+              "production",
+              "preview"
+            ],
             "default": "preview"
           }
         },
-        "required": ["name"],
+        "required": [
+          "name"
+        ],
         "additionalProperties": false
       },
-      "middleware": ["rateLimit"],
+      "middleware": [
+        "rateLimit"
+      ],
       "name": "projects.create",
       "output": {
         "type": "object",
@@ -385,14 +463,28 @@
                 "type": "string"
               }
             },
-            "required": ["id", "name", "status", "environment", "deploys", "lastDeploy", "summary"]
+            "required": [
+              "id",
+              "name",
+              "status",
+              "environment",
+              "deploys",
+              "lastDeploy",
+              "summary"
+            ]
           }
         },
-        "required": ["project"]
+        "required": [
+          "project"
+        ]
       },
       "source": "./capabilities/projects-create.ts",
       "title": "Create project",
-      "transports": ["http", "mcp", "webmcp"],
+      "transports": [
+        "http",
+        "mcp",
+        "webmcp"
+      ],
       "webmcpRoutes": [
         "/playground",
         "/app",
@@ -422,10 +514,14 @@
             "description": "Repeat the same key to retry without deploying twice."
           }
         },
-        "required": ["projectId"],
+        "required": [
+          "projectId"
+        ],
         "additionalProperties": false
       },
-      "middleware": ["rateLimit"],
+      "middleware": [
+        "rateLimit"
+      ],
       "name": "projects.deploy",
       "output": {
         "type": "object",
@@ -443,11 +539,20 @@
             "type": "string"
           }
         },
-        "required": ["deployed", "deduped", "deploys", "status"]
+        "required": [
+          "deployed",
+          "deduped",
+          "deploys",
+          "status"
+        ]
       },
       "source": "./capabilities/projects-deploy.ts",
       "title": "Deploy project",
-      "transports": ["http", "mcp", "webmcp"],
+      "transports": [
+        "http",
+        "mcp",
+        "webmcp"
+      ],
       "webmcpRoutes": [
         "/playground",
         "/app",
@@ -474,7 +579,13 @@
           },
           "status": {
             "type": "string",
-            "enum": ["any", "live", "building", "paused", "archived"],
+            "enum": [
+              "any",
+              "live",
+              "building",
+              "paused",
+              "archived"
+            ],
             "default": "any",
             "description": "Restrict results to one lifecycle status."
           },
@@ -534,11 +645,18 @@
             "type": "integer"
           }
         },
-        "required": ["projects", "count"]
+        "required": [
+          "projects",
+          "count"
+        ]
       },
       "source": "./capabilities/projects-search.ts",
       "title": "Search projects",
-      "transports": ["http", "mcp", "webmcp"],
+      "transports": [
+        "http",
+        "mcp",
+        "webmcp"
+      ],
       "webmcpRoutes": [
         "/playground",
         "/app",
@@ -566,7 +684,20 @@
   },
   "confirmationMode": "human",
   "middlewareChains": {
+    "api": [],
+    "capability agent.brief": [],
+    "capability agent.brief via network": [],
+    "capability agent.whoami": [],
+    "capability agent.whoami via network": [],
+    "capability projects.archive": [],
+    "capability projects.archive via network": [],
     "capability projects.create": [
+      {
+        "name": "rateLimit",
+        "module": "./middleware/rate-limit.ts"
+      }
+    ],
+    "capability projects.create via network": [
       {
         "name": "rateLimit",
         "module": "./middleware/rate-limit.ts"
@@ -578,6 +709,16 @@
         "module": "./middleware/rate-limit.ts"
       }
     ],
+    "capability projects.deploy via network": [
+      {
+        "name": "rateLimit",
+        "module": "./middleware/rate-limit.ts"
+      }
+    ],
+    "capability projects.search": [],
+    "capability projects.search via network": [],
+    "route /": [],
+    "route /agents": [],
     "route /app": [
       {
         "name": "auth",
@@ -607,23 +748,33 @@
         "name": "auth",
         "module": "./middleware/auth.ts"
       }
-    ]
+    ],
+    "route /blog/:slug": [],
+    "route /playground": [],
+    "route /pricing": []
   },
   "constraints": [
     {
       "kind": "require-middleware",
       "pattern": "/app/**",
-      "middleware": ["auth"]
+      "middleware": [
+        "auth"
+      ]
     },
     {
       "kind": "require-shell",
       "pattern": "/app/**",
-      "shells": ["app"]
+      "shells": [
+        "app"
+      ]
     },
     {
       "kind": "forbid-render-mode",
       "pattern": "/app/**",
-      "modes": ["ssg", "isg"]
+      "modes": [
+        "ssg",
+        "isg"
+      ]
     },
     {
       "kind": "require-head",

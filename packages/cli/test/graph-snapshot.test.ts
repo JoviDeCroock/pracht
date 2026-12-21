@@ -46,6 +46,8 @@ function makeRoute(path: string, overrides: Record<string, unknown> = {}) {
 }
 
 interface MiddlewareOverrides {
+  /** `defineApp({ agents })`, which decides whether an MCP tool is served. */
+  agents?: Parameters<typeof effectiveMiddlewareChains>[0]["agents"];
   /** `api.middleware`. */
   apiMiddleware?: string[];
   notFoundMiddleware?: string[];
@@ -58,7 +60,7 @@ interface MiddlewareOverrides {
  * derives them, from the routes' and capabilities' own middleware lists.
  */
 function makeSnapshot(overrides: Partial<GraphSnapshot> & MiddlewareOverrides = {}): GraphSnapshot {
-  const { apiMiddleware, notFoundMiddleware, registry, ...rest } = overrides;
+  const { agents, apiMiddleware, notFoundMiddleware, registry, ...rest } = overrides;
   const snapshot: GraphSnapshot = {
     prachtGraphVersion: GRAPH_SNAPSHOT_VERSION,
     mode: "manifest",
@@ -79,13 +81,14 @@ function makeSnapshot(overrides: Partial<GraphSnapshot> & MiddlewareOverrides = 
     ...snapshot.capabilities.flatMap((capability) => capability.middleware),
   ];
   const chains = effectiveMiddlewareChains({
+    agents,
     registry: {
       ...Object.fromEntries(names.map((name) => [name, `./middleware/${name}.ts`])),
       ...registry,
     },
     apiMiddleware,
     routes: snapshot.routes,
-    notFound: { middleware: notFoundMiddleware },
+    notFound: notFoundMiddleware && { middleware: notFoundMiddleware },
     capabilities: snapshot.capabilities,
   });
   return Object.keys(chains).length > 0 ? { ...snapshot, middlewareChains: chains } : snapshot;
@@ -245,14 +248,22 @@ describe("normalizeGraphSnapshot", () => {
       mcpEndpoint: "/mcp",
     });
 
-    // Format 3 records access config that format 2 never did, so the old file
-    // is stale; for an app with no access config, rewriting it changes only
-    // the version and the `streaming` field.
+    // Format 3 records access config and middleware chains that format 2
+    // never did, so the old file is stale; for an app with no access config,
+    // rewriting it changes only the version, the `streaming` field and the
+    // (empty) chain of every entry point.
     const committed = JSON.parse(published) as GraphSnapshot;
     expect(serializeGraphSnapshot(committed)).not.toBe(serializeGraphSnapshot(live));
+    expect(JSON.parse(serializeGraphSnapshot(live)).middlewareChains).toEqual({
+      api: [],
+      "capability notes.search": [],
+      "capability notes.search via network": [],
+      "route /notes": [],
+    });
     expect(
       serializeGraphSnapshot(live)
         .replaceAll(',\n      "streaming": null', "")
+        .replace(/\n  "middlewareChains": \{[\s\S]*?\n  \},/, "")
         .replace('"prachtGraphVersion": 3', '"prachtGraphVersion": 2'),
     ).toBe(published);
   });
@@ -643,8 +654,10 @@ describe("capability diff", () => {
     const diff = diffCapability({ middleware: [] });
 
     expect(diff.capabilityChanges).toEqual([]);
+    // Direct invocation and HTTP dispatch both lost it.
     expect(diff.middlewareChanges).toEqual([
       expect.objectContaining({ entry: "capability notes.search", loosened: true }),
+      expect.objectContaining({ entry: "capability notes.search via network", loosened: true }),
     ]);
     expect(diff.widensAgentSurface).toBe(true);
   });
@@ -857,8 +870,9 @@ describe("access config diff", () => {
     // runs it ahead of the capability's own middleware.
     expect(prepended.text).toContain("~ middleware api  [] → [redirect]");
     expect(prepended.text).toContain(
-      "! middleware capability notes.search  [auth] → [redirect, auth]",
+      "! middleware capability notes.search via network  [auth] → [redirect, auth]",
     );
+    expect(prepended.text).not.toContain("middleware capability notes.search  ");
     expect(prepended.diff.widensAgentSurface).toBe(true);
 
     // A private capability is only invoked in-process, without `api.middleware`.
@@ -884,9 +898,14 @@ describe("access config diff", () => {
       ).text,
     ).toContain("~ middleware route /dashboard  [auth] → [auth, audit]");
 
-    const notFound = plan({ notFoundMiddleware: ["auth"] }, {});
+    const notFound = plan({ notFoundMiddleware: ["auth"] }, { notFoundMiddleware: [] });
     expect(notFound.diff.widensAgentSurface).toBe(true);
     expect(notFound.text).toContain("! middleware notFound  [auth] → []");
+    // Deleting the custom page is not a stripped guard.
+    const deleted = plan({ notFoundMiddleware: ["auth"] }, {});
+    expect(deleted.diff).toMatchObject({ notFoundChange: "removed", widensAgentSurface: false });
+    expect(deleted.text).toContain("- notFound");
+    expect(deleted.text).not.toContain("middleware notFound");
 
     const reordered = plan(
       { capabilities: [makeCapability({ middleware: ["auth", "audit"] })] },
@@ -901,6 +920,7 @@ describe("access config diff", () => {
     );
     expect(inserted.diff.middlewareChanges).toEqual([
       expect.objectContaining({ entry: "capability notes.search", loosened: true }),
+      expect.objectContaining({ entry: "capability notes.search via network", loosened: true }),
     ]);
 
     // An added or removed route is reported as such, not as a chain change.
@@ -908,6 +928,103 @@ describe("access config diff", () => {
       plan({}, { routes: [makeRoute("/dashboard", { middleware: ["auth"] })] }).diff
         .middlewareChanges,
     ).toEqual([]);
+  });
+
+  it("compares a capability's direct chain apart from the network paths it serves", () => {
+    // Moving a guard into `api.middleware` keeps it on the network path but
+    // strips it from direct invocation.
+    const moved = plan(
+      { capabilities: [makeCapability({ middleware: ["auth"] })] },
+      { apiMiddleware: ["auth"], capabilities: [makeCapability({ middleware: [] })] },
+    );
+    expect(moved.text).toContain("! middleware capability notes.search  [auth] → []");
+    expect(moved.text).not.toContain("via network");
+    expect(moved.diff.widensAgentSurface).toBe(true);
+
+    // Losing every network transport leaves direct invocation as it was.
+    const unexposed = plan(
+      { apiMiddleware: ["audit"], capabilities: [makeCapability()] },
+      {
+        apiMiddleware: ["audit"],
+        capabilities: [makeCapability({ transports: [], httpPath: null })],
+      },
+    );
+    expect(unexposed.diff.middlewareChanges).toEqual([]);
+
+    // An MCP tool the endpoint does not serve runs no network chain: no
+    // endpoint, or a scoped tool on an endpoint without OAuth.
+    const mcpOnly = (overrides: Record<string, unknown> = {}) =>
+      makeCapability({ transports: ["mcp"], httpPath: null, ...overrides });
+    for (const [agents, capability] of [
+      [undefined, mcpOnly()],
+      [{ mcp: {} }, mcpOnly({ mcpScopes: ["notes:read"] })],
+    ] as const) {
+      const inactive = plan(
+        { agents, capabilities: [capability] },
+        { agents, apiMiddleware: ["audit"], capabilities: [capability] },
+      );
+      expect(inactive.diff.middlewareChanges.map(({ entry }) => entry)).toEqual(["api"]);
+      expect(inactive.diff.widensAgentSurface).toBe(false);
+    }
+    const served = plan(
+      { agents: { mcp: {} }, capabilities: [mcpOnly()] },
+      { agents: { mcp: {} }, apiMiddleware: ["audit"], capabilities: [mcpOnly()] },
+    );
+    expect(served.text).toContain(
+      "! middleware capability notes.search via network  [auth] → [audit, auth]",
+    );
+  });
+
+  it("flags an added entry point that lacks middleware a removed one ran", () => {
+    const renamed = plan(
+      { routes: [makeRoute("/team/:id", { middleware: ["auth"] }), makeRoute("/about")] },
+      { routes: [makeRoute("/team/:slug"), makeRoute("/about")] },
+    );
+    expect(renamed.text).toContain(
+      "! middleware route /team/:slug  added without [auth], which removed route /team/:id had",
+    );
+    expect(renamed.diff.widensAgentSurface).toBe(true);
+    expect(
+      plan(
+        { routes: [makeRoute("/team/:id", { middleware: ["auth"] })] },
+        { routes: [makeRoute("/newteam/:id")] },
+      ).text,
+    ).toContain(
+      "! middleware route /newteam/:id  added without [auth], which removed route /team/:id had",
+    );
+
+    // A route with the same pattern is compared with that route only.
+    const paired = plan(
+      {
+        routes: [
+          makeRoute("/team/:id", { middleware: ["auth"] }),
+          makeRoute("/admin", { middleware: ["admin"] }),
+        ],
+      },
+      { routes: [makeRoute("/team/:slug", { middleware: ["auth"] }), makeRoute("/public")] },
+    );
+    expect(paired.diff.middlewareChanges).toEqual([
+      expect.objectContaining({ entry: "route /public", replaces: ["route /admin"] }),
+    ]);
+
+    expect(
+      plan(
+        { capabilities: [makeCapability()] },
+        { capabilities: [makeCapability({ name: "notes.find", middleware: [] })] },
+      ).text,
+    ).toContain(
+      "! middleware capability notes.find  added without [auth], which removed capability notes.search had",
+    );
+
+    // A capability whose contract turned unreadable has not gone anywhere.
+    const unread = plan(
+      { capabilities: [makeCapability()], routes: [] },
+      {
+        capabilities: [makeCapability({ middleware: [], unverifiedContract: true })],
+        routes: [makeRoute("/about")],
+      },
+    );
+    expect(unread.diff.middlewareChanges).toEqual([]);
   });
 
   it("flags turning off the API same-origin check", () => {
@@ -1084,7 +1201,6 @@ describe("access config diff", () => {
     const defaults = normalizeGraphSnapshot(
       makeSnapshot({
         apiMiddleware: [],
-        notFoundMiddleware: [],
         mcpAllowedOrigins: [],
         webBotAuth: { directories: [], keys: [], policy: "observe", requireComponents: [] },
       }),
@@ -1215,17 +1331,33 @@ describe("effectiveMiddlewareChains", () => {
     ).toEqual({
       api: [{ name: "auth", module: "./middleware/auth.ts" }],
       "capability notes.internal": [{ name: "audit", module: "./middleware/audit.ts" }],
-      // HTTP and MCP dispatch run `api.middleware` ahead of the capability's own.
-      "capability notes.search": [
+      // Direct invocation runs the capability's own chain...
+      "capability notes.search": [{ name: "audit", module: "./middleware/audit.ts" }],
+      // ...and HTTP dispatch runs `api.middleware` ahead of it.
+      "capability notes.search via network": [
         { name: "auth", module: "./middleware/auth.ts" },
         { name: "audit", module: "./middleware/audit.ts" },
       ],
       notFound: [{ name: "audit", module: "./middleware/audit.ts" }],
+      "route /": [],
       "route /dashboard": [
         { name: "auth", module: "./middleware/auth.ts" },
         { name: "audit", module: "./middleware/audit.ts" },
       ],
     });
+  });
+
+  it("records only the first of several routes with the same pattern, as the router matches", () => {
+    expect(
+      effectiveMiddlewareChains({
+        registry,
+        routes: [
+          { path: "/team/:id", middleware: [] },
+          { path: "/team/:slug", middleware: ["auth"] },
+          { path: "/team/:id", middleware: ["auth"] },
+        ],
+      }),
+    ).toEqual({ api: [], "route /team/:id": [] });
   });
 
   it("refuses a chain entry that does not resolve to a module path", () => {

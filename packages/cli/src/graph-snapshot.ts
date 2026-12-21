@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 
 import {
+  isMcpToolServed,
+  parseRouteSegments,
   resolveMcpEndpoint,
   serializeApiRoutes,
   serializeAppRoutes,
@@ -104,10 +106,13 @@ export interface MiddlewareChainEntry {
 
 /**
  * The middleware each request entry point runs, in run order, keyed by entry
- * point: `route <path>` (group middleware included), `notFound`, `api` (every
- * API route), and `capability <name>` (`api.middleware` first when the
- * capability is served over HTTP or MCP, then its own). Empty chains are left
- * out.
+ * point: `route <path>` (group middleware included; the first of several
+ * routes with the same pattern, as the router matches), `notFound` (when the
+ * app has a custom page), `api` (every API route), `capability <name>` (its
+ * own chain, which direct invocation runs) and `capability <name> via network`
+ * (`api.middleware` then its own, present only while the capability is served
+ * over HTTP or MCP). Every entry point is listed, empty chains included, so a
+ * missing key means the entry point does not exist.
  */
 export type MiddlewareChains = Record<string, MiddlewareChainEntry[]>;
 
@@ -274,6 +279,7 @@ export async function resolveLiveGraphMetadata(
           mcpAuth: serializeMcpAuth(serverModule.resolvedApp.agents?.mcp?.auth),
           ...(await serializeAccessConfig(serverModule.resolvedApp)),
           middlewareChains: effectiveMiddlewareChains({
+            agents: serverModule.resolvedApp.agents,
             registry: serverModule.resolvedApp.middleware,
             apiMiddleware: serverModule.resolvedApp.api?.middleware,
             routes: resolvedRoutes,
@@ -486,20 +492,22 @@ function describeValueShape(value: unknown): string {
 /**
  * The middleware each request entry point runs, as the runtime resolves it:
  * route chains with group middleware already prepended, `api.middleware` for
- * API routes, and `api.middleware` followed by the capability's own chain for
- * a capability served over HTTP or MCP (both dispatch through the HTTP
- * handler). A name that does not resolve to a module path is an error rather
- * than a gap: dropped from the record, a guard the runtime skips would read
- * as a guard removed on purpose — or not at all.
+ * API routes, a capability's own chain for direct invocation, and
+ * `api.middleware` followed by its own chain for a capability served over
+ * HTTP or as a served MCP tool (both dispatch through the HTTP handler). A
+ * name that does not resolve to a module path is an error rather than a gap:
+ * dropped from the record, a guard the runtime skips would read as a guard
+ * removed on purpose — or not at all.
  */
 export function effectiveMiddlewareChains(app: {
+  agents?: Parameters<typeof isMcpToolServed>[0];
   registry: Record<string, unknown> | undefined;
   apiMiddleware?: readonly string[];
   routes?: readonly { path: string; middleware?: readonly string[] }[];
   notFound?: { middleware?: readonly string[] };
   capabilities?: readonly Pick<
     AppGraphCapability,
-    "middleware" | "name" | "transports" | "unverifiedContract"
+    "effect" | "mcpScopes" | "middleware" | "name" | "transports" | "unverifiedContract"
   >[];
 }): MiddlewareChains {
   const registry = app.registry ?? {};
@@ -524,31 +532,60 @@ export function effectiveMiddlewareChains(app: {
 
   const api = resolveChain(app.apiMiddleware ?? [], "api.middleware");
   const chains: MiddlewareChains = { api };
+  const patterns = new Set<string>();
   for (const route of app.routes ?? []) {
+    // Routes match first-declared first, so a later route with the same
+    // pattern never runs.
+    const pattern = routePattern(route.path);
+    if (patterns.has(pattern)) continue;
+    patterns.add(pattern);
     chains[`route ${route.path}`] = resolveChain(route.middleware ?? [], `route ${route.path}`);
   }
-  chains.notFound = resolveChain(app.notFound?.middleware ?? [], "the notFound page");
+  if (app.notFound) {
+    chains.notFound = resolveChain(app.notFound.middleware ?? [], "the notFound page");
+  }
   for (const capability of app.capabilities ?? []) {
     // Its own middleware could not be read; there is nothing to record.
     if (capability.unverifiedContract) continue;
     const own = resolveChain(capability.middleware, `capability "${capability.name}"`);
-    chains[`capability ${capability.name}`] =
-      capability.transports.length > 0 ? [...api, ...own] : own;
+    chains[`capability ${capability.name}`] = own;
+    if (capability.transports.includes("http") || isMcpToolServed(app.agents, capability)) {
+      chains[`capability ${capability.name}${NETWORK_SUFFIX}`] = [...api, ...own];
+    }
   }
   return canonicalMiddlewareChains(chains);
 }
 
+const NETWORK_SUFFIX = " via network";
+
+/** A route path with its parameter names erased: what the router matches on. */
+function routePattern(path: string): string {
+  try {
+    return (
+      parseRouteSegments(path)
+        // Never a static segment's text: the parser reads those as patterns.
+        .map((segment) =>
+          segment.type === "static" ? segment.value : segment.type === "param" ? ":" : "*",
+        )
+        .join("/")
+    );
+  } catch {
+    // A hand-edited snapshot path the router would refuse: compare it as written.
+    return path;
+  }
+}
+
 /**
- * Chains sorted by entry point, empty ones left out. A malformed entry in a
- * hand-edited snapshot keeps its position as a placeholder, so it can never
- * shorten a chain into a pure append.
+ * Chains sorted by entry point. A malformed entry in a hand-edited snapshot
+ * keeps its position as a placeholder, so it can never shorten a chain into a
+ * pure append.
  */
 function canonicalMiddlewareChains(value: unknown): MiddlewareChains {
   const chains: MiddlewareChains = {};
   for (const [entry, chain] of Object.entries(asRecord(value)).sort(([left], [right]) =>
     left < right ? -1 : left > right ? 1 : 0,
   )) {
-    if (!Array.isArray(chain) || chain.length === 0) continue;
+    if (!Array.isArray(chain)) continue;
     chains[entry] = chain.map((item) => {
       const record = asRecord(item);
       return typeof record.name === "string" && typeof record.module === "string"
@@ -681,11 +718,34 @@ export function resolveBaseSnapshot(root: string, ref: string): BaseSnapshotResu
     return { status: "missing-ref", snapshot: null };
   }
 
-  const contents = runGit(root, ["show", `${ref}:${prefix.trim()}${GRAPH_SNAPSHOT_PATH}`]);
-  if (contents === null) return { status: "no-snapshot", snapshot: null };
+  const blob = `${ref}:${prefix.trim()}${GRAPH_SNAPSHOT_PATH}`;
+  if (runGit(root, ["cat-file", "-e", blob]) === null) {
+    return { status: "no-snapshot", snapshot: null };
+  }
 
+  // A snapshot that exists but cannot be read is an error: diffing against
+  // nothing would report every guard it records as new instead of dropped.
+  let contents: string;
+  try {
+    contents = execFileSync("git", ["-C", root, "show", blob], {
+      encoding: "utf-8",
+      maxBuffer: Infinity,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    throw new Error(
+      `Cannot read ${GRAPH_SNAPSHOT_PATH} at ${JSON.stringify(ref)}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
   const snapshot = parseSnapshot(contents);
-  return snapshot ? { status: "ok", snapshot } : { status: "no-snapshot", snapshot: null };
+  if (!snapshot) {
+    throw new Error(
+      `${GRAPH_SNAPSHOT_PATH} at ${JSON.stringify(ref)} is not a valid app-graph snapshot.`,
+    );
+  }
+  return { status: "ok", snapshot };
 }
 
 function parseSnapshot(contents: string): GraphSnapshot | null {
@@ -786,10 +846,16 @@ export interface CapabilityChange {
 
 /** A change to the middleware one request entry point runs. */
 export interface MiddlewareChainChange {
-  /** `route <path>`, `notFound`, `api`, or `capability <name>`. */
+  /** `route <path>`, `notFound`, `api`, `capability <name>` or `capability <name> via network`. */
   entry: string;
+  /** With `replaces`: the middleware those removed entry points ran that this one does not. */
   from: MiddlewareChainEntry[];
   to: MiddlewareChainEntry[];
+  /**
+   * Set on an entry point added in the same change that removed these ones,
+   * when it lacks middleware they ran: it may be their replacement.
+   */
+  replaces?: string[];
   /**
    * Anything but appending after the existing chain: a removal, a reorder, an
    * entry inserted ahead of an existing one, or a module swapped behind a name.
@@ -812,11 +878,14 @@ export interface GraphDiff {
    */
   configChanges: FieldChange[];
   /**
-   * Middleware chain changes per entry point present on both sides. Against a
-   * baseline with `accessUnrecorded`, only route and capability chains are
+   * Middleware chain changes per entry point present on both sides, plus added
+   * entry points that lack middleware a removed one ran (`replaces`). Against
+   * a baseline with `accessUnrecorded`, only route and capability chains are
    * compared, by name.
    */
   middlewareChanges: MiddlewareChainChange[];
+  /** The custom `notFound` page was added or removed; `null` when unchanged or unknown. */
+  notFoundChange: "added" | "removed" | null;
   /**
    * The base snapshot predates access recording, so changes to the settings
    * `configChanges` covers cannot be shown. Unknown, not widened: it does not
@@ -877,6 +946,14 @@ export function diffGraphSnapshots(base: GraphSnapshot, head: GraphSnapshot): Gr
   const accessUnrecorded = base.prachtGraphVersion < ACCESS_RECORDED_SNAPSHOT_VERSION;
   const configChanges = accessUnrecorded ? [] : diffAccess(baseAccess, headAccess);
   const middlewareChanges = diffMiddlewareChains(base, head, accessUnrecorded);
+  const hasNotFound = (snapshot: GraphSnapshot) =>
+    Object.prototype.hasOwnProperty.call(snapshot.middlewareChains ?? {}, "notFound");
+  const notFoundChange =
+    accessUnrecorded || hasNotFound(base) === hasNotFound(head)
+      ? null
+      : hasNotFound(head)
+        ? "added"
+        : "removed";
   const baseMcpEndpoint = base.mcpEndpoint ?? null;
   const headMcpEndpoint = head.mcpEndpoint ?? null;
   const mcpEndpointChange =
@@ -933,6 +1010,7 @@ export function diffGraphSnapshots(base: GraphSnapshot, head: GraphSnapshot): Gr
     mcpAuthChanges.length === 0 &&
     configChanges.length === 0 &&
     middlewareChanges.length === 0 &&
+    notFoundChange === null &&
     !accessUnrecorded &&
     capabilityChanges.length === 0;
 
@@ -959,6 +1037,7 @@ export function diffGraphSnapshots(base: GraphSnapshot, head: GraphSnapshot): Gr
     configChanges,
     identical,
     middlewareChanges,
+    notFoundChange,
     mcpDestructiveChange,
     mcpAuthenticationChange,
     mcpAuthChanges,
@@ -993,11 +1072,11 @@ function appDefaults(access: AccessSnapshot, snapshot: GraphSnapshot): AppDefaul
 }
 
 /**
- * Chain changes for every entry point both sides have. A route or capability
- * that was added or removed is reported as such, not as a chain change, and a
- * capability whose middleware could not be read on either side is skipped.
- * Against a baseline that predates chain recording, routes and capabilities
- * are compared by their own name lists: that is all the baseline holds.
+ * Chain changes for every entry point both sides have, then the added entry
+ * points that may replace a removed one (`replacementsWithoutGuards`). A
+ * capability whose middleware could not be read has no entry point. Against
+ * a baseline that predates chain recording, routes and capabilities are
+ * compared by their own name lists: that is all the baseline holds.
  */
 function diffMiddlewareChains(
   base: GraphSnapshot,
@@ -1005,27 +1084,78 @@ function diffMiddlewareChains(
   accessUnrecorded: boolean,
 ): MiddlewareChainChange[] {
   const chainsOf = (snapshot: GraphSnapshot): MiddlewareChains =>
-    accessUnrecorded
-      ? nameOnlyChains(snapshot)
-      : canonicalMiddlewareChains(snapshot.middlewareChains);
-  const entryPoints = (snapshot: GraphSnapshot) =>
-    new Set([
-      ...(accessUnrecorded ? [] : ["api", "notFound"]),
-      ...snapshot.routes.map((route) => `route ${route.path}`),
-      ...(snapshot.capabilities ?? []).flatMap((capability) =>
-        capability.unverifiedContract ? [] : [`capability ${capability.name}`],
-      ),
-    ]);
+    canonicalMiddlewareChains(
+      accessUnrecorded ? nameOnlyChains(snapshot) : snapshot.middlewareChains,
+    );
   const baseChains = chainsOf(base);
   const headChains = chainsOf(head);
-  const headEntries = entryPoints(head);
   const changes: MiddlewareChainChange[] = [];
-  for (const entry of [...entryPoints(base)].filter((key) => headEntries.has(key)).sort()) {
-    const from = baseChains[entry] ?? [];
-    const to = headChains[entry] ?? [];
+  for (const [entry, from] of Object.entries(baseChains)) {
+    if (!Object.prototype.hasOwnProperty.call(headChains, entry)) continue;
+    const to = headChains[entry]!;
     const kept = from.filter((item, index) => sameChainEntry(item, to[index]));
     if (kept.length === from.length && from.length === to.length) continue;
     changes.push({ entry, from, to, loosened: kept.length !== from.length });
+  }
+  return [...changes, ...replacementsWithoutGuards(base, head, baseChains, headChains)];
+}
+
+/**
+ * A snapshot diff cannot tell a renamed route or capability from a new one,
+ * so an entry point added in the same change that removed one with middleware
+ * is flagged when it lacks any of that middleware. A removed route pairs with
+ * an added route of the same pattern (`/team/:id` and `/team/:slug`); any
+ * other addition is compared with every unpaired removal.
+ */
+function replacementsWithoutGuards(
+  base: GraphSnapshot,
+  head: GraphSnapshot,
+  baseChains: MiddlewareChains,
+  headChains: MiddlewareChains,
+): MiddlewareChainChange[] {
+  // An entry point is gone or new only with its route, page or capability: a
+  // capability whose contract turned unreadable, or that lost its network
+  // transports, is still there.
+  const onlyIn = (chains: MiddlewareChains, other: MiddlewareChains, snapshot: GraphSnapshot) => {
+    const capabilities = new Set(
+      (snapshot.capabilities ?? []).map((capability) => `capability ${capability.name}`),
+    );
+    return Object.keys(chains).filter(
+      (entry) =>
+        entry !== "api" &&
+        !entry.endsWith(NETWORK_SUFFIX) &&
+        !Object.prototype.hasOwnProperty.call(other, entry) &&
+        !capabilities.has(entry),
+    );
+  };
+  const removed = onlyIn(baseChains, headChains, head).filter(
+    (entry) => baseChains[entry]!.length > 0,
+  );
+  if (removed.length === 0) return [];
+  const added = onlyIn(headChains, baseChains, base);
+  const pattern = (entry: string) =>
+    entry.startsWith("route ") ? routePattern(entry.slice("route ".length)) : null;
+  const pairOf = (entry: string) =>
+    removed.find((other) => pattern(entry) !== null && pattern(other) === pattern(entry));
+  const unpaired = removed.filter((entry) => !added.some((other) => pairOf(other) === entry));
+
+  const changes: MiddlewareChainChange[] = [];
+  for (const entry of added) {
+    const to = headChains[entry]!;
+    const pair = pairOf(entry);
+    const replaces: string[] = [];
+    const missing: MiddlewareChainEntry[] = [];
+    for (const source of pair ? [pair] : unpaired) {
+      const lacking = baseChains[source]!.filter(
+        (item) => !to.some((other) => sameChainEntry(item, other)),
+      );
+      if (lacking.length === 0) continue;
+      replaces.push(source);
+      for (const item of lacking) {
+        if (!missing.some((other) => sameChainEntry(item, other))) missing.push(item);
+      }
+    }
+    if (replaces.length > 0) changes.push({ entry, from: missing, to, loosened: true, replaces });
   }
   return changes;
 }
@@ -1037,7 +1167,9 @@ function nameOnlyChains(snapshot: GraphSnapshot): MiddlewareChains {
   };
   for (const route of snapshot.routes) record(`route ${route.path}`, route.middleware);
   for (const capability of snapshot.capabilities ?? []) {
-    record(`capability ${capability.name}`, capability.middleware);
+    if (!capability.unverifiedContract) {
+      record(`capability ${capability.name}`, capability.middleware);
+    }
   }
   return chains;
 }
@@ -1407,14 +1539,20 @@ function diffByPath<T extends { path: string }>(
   head: T[],
   compare: (left: T, right: T) => FieldChange[],
 ): { added: T[]; changed: ChangedEntry[]; removed: T[] } {
-  const baseByPath = new Map(base.map((entry) => [entry.path, entry]));
-  const headByPath = new Map(head.map((entry) => [entry.path, entry]));
+  // The first entry with a path wins, as the router matches.
+  const byPath = (entries: T[]) => {
+    const map = new Map<string, T>();
+    for (const entry of entries) if (!map.has(entry.path)) map.set(entry.path, entry);
+    return map;
+  };
+  const baseByPath = byPath(base);
+  const headByPath = byPath(head);
 
   const added = head.filter((entry) => !baseByPath.has(entry.path));
   const removed = base.filter((entry) => !headByPath.has(entry.path));
   const changed: ChangedEntry[] = [];
 
-  for (const entry of head) {
+  for (const entry of headByPath.values()) {
     const baseEntry = baseByPath.get(entry.path);
     if (!baseEntry) continue;
     const changes = compare(baseEntry, entry);
@@ -1527,9 +1665,14 @@ export function formatPlanLines(diff: GraphDiff, options: FormatPlanOptions): st
       `${configChangeWeakensGuard(change) ? "!" : "~"} config ${formatFieldChange(change)}`,
     );
   }
+  if (diff.notFoundChange) {
+    lines.push(`${diff.notFoundChange === "added" ? "+" : "-"} notFound`);
+  }
   for (const change of diff.middlewareChanges) {
     lines.push(
-      `${change.loosened ? "!" : "~"} middleware ${change.entry}  ${formatChain(change.from, change.to)} → ${formatChain(change.to, change.from)}`,
+      change.replaces
+        ? `! middleware ${change.entry}  added without [${change.from.map(({ name }) => name).join(", ")}], which removed ${change.replaces.join(", ")} had`
+        : `${change.loosened ? "!" : "~"} middleware ${change.entry}  ${formatChain(change.from, change.to)} → ${formatChain(change.to, change.from)}`,
     );
   }
   for (const change of diff.capabilityChanges) {
