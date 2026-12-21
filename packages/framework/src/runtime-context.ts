@@ -98,6 +98,25 @@ export function getMountedRuntimes(): ReadonlySet<PrachtRuntimeValue> {
   return mountedRuntimes;
 }
 
+/**
+ * Supplies the active route's state to the components below it: the data
+ * `useRouteData()` returns, `useParams()`, the URL behind `useLocation()` and
+ * `useSearchParams()`, and the route table `<Link route>` builds its `href`
+ * from. The router and the server renderer wrap every page
+ * in one.
+ *
+ * Render it yourself to use those hooks outside the pracht runtime, such as in
+ * a component test or a Storybook story. Without it, `useRouteData()` returns
+ * `undefined`, `useParams()` returns `{}`, `useLocation()` reads
+ * `window.location`, and `<Link route>` throws. It does not supply
+ * `useNavigate()` or `useShellData()`.
+ *
+ * ```tsx
+ * <PrachtRuntimeProvider routeId="project" url="/projects/pracht" data={data} params={{ slug: "pracht" }}>
+ *   <ProjectHeader />
+ * </PrachtRuntimeProvider>
+ * ```
+ */
 export function PrachtRuntimeProvider<TData>({
   children,
   data,
@@ -109,12 +128,19 @@ export function PrachtRuntimeProvider<TData>({
   isCurrent,
 }: {
   children: ComponentChildren;
+  /** The route's loader data; `undefined` for a route without a loader. */
   data: TData;
+  /** The matched route params. Defaults to `{}`. */
   params?: RouteParams;
+  /** The active route's id, which `useRouteData(id)` and `useSearch(id)` must name. */
   routeId: string;
+  /** The route table for `<Link route>`, such as `routes` from `src/pracht-routes.ts`. */
   routes?: readonly HrefRouteDefinition[];
+  /** Set by the router: a new value discards data committed by `useRevalidate()`. Leave it out. */
   stateVersion?: number;
+  /** The current URL, path plus query string, such as `/projects/pracht?tab=activity`. */
   url: string;
+  /** Set by the router. Leave it out. */
   isCurrent?: () => boolean;
 }) {
   registerRuntimeRoutes(routes);

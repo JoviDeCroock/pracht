@@ -3,7 +3,7 @@ title: Client hooks
 lead: Read route data, search params, and navigation state in components, revalidate loaders, and block navigation with the hooks from `@pracht/core`.
 ---
 
-Import these hooks from `@pracht/core` and call them in route and shell components.
+Import these hooks from `@pracht/core` and call them in route and shell components. To render those components outside the app, as in a component test, wrap them in [`PrachtRuntimeProvider`](/docs/recipes/testing#5-test-components-that-use-pracht-hooks).
 
 ## useRouteData()
 
