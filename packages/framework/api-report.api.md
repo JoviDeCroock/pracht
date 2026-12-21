@@ -199,7 +199,7 @@ PrachtRuntimeDiagnosticPhase: type
 PrachtRuntimeDiagnostics: interface
 PrachtRuntimeProvider: function
 PrachtRuntimeProvider#1: <TData>(arg1: PrachtRuntimeProviderProps<TData>): <inferred>
-PrachtRuntimeProviderProps: interface
+PrachtRuntimeProviderProps: type
 PrachtServerEnv: type
 PrefetchFn: interface
 PrefetchStrategy: type
@@ -713,7 +713,7 @@ PrachtPublicEnv: type
 PrachtRequestContext: type
 PrachtRuntimeProvider: function
 PrachtRuntimeProvider#1: <TData>(arg1: PrachtRuntimeProviderProps<TData>): <inferred>
-PrachtRuntimeProviderProps: interface
+PrachtRuntimeProviderProps: type
 PrachtServerEnv: type
 PrefetchFn: interface
 PrefetchStrategy: type
@@ -1278,7 +1278,7 @@ PrachtRuntimeDiagnosticPhase: type
 PrachtRuntimeDiagnostics: interface
 PrachtRuntimeProvider: function
 PrachtRuntimeProvider#1: <TData>(arg1: PrachtRuntimeProviderProps<TData>): <inferred>
-PrachtRuntimeProviderProps: interface
+PrachtRuntimeProviderProps: type
 PrachtServerEnv: type
 PrefetchStrategy: type
 PrerenderAppOptions: interface

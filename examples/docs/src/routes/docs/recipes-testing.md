@@ -234,7 +234,7 @@ await expect(
 
 ## 5. Test components that use pracht hooks
 
-Outside a running app, pracht hooks have no route to read: `useRouteData()` returns `undefined`, `useParams()` returns `{}`, and `<Link route>` throws `<Link route=...> must render inside a pracht route tree.` when no route table is available. Wrap the component in `PrachtRuntimeProvider` to give it that route, and pass `routes` whenever it renders a `<Link route>`. The same wrapper works as a Storybook decorator.
+Outside a running app, pracht hooks have no route to read: `useRouteData()` returns `undefined` and `useParams()` returns `{}`. Without a route table, `<Link route>` throws `<Link route=...> must render inside a pracht route tree.` Wrap the component in `PrachtRuntimeProvider` to give it a route, and pass `routes` when it renders a `<Link route>`. The same wrapper works as a Storybook decorator.
 
 The example assumes two routes, `/projects/:slug` and `/projects/:slug/settings`. In a manifest app, `pracht generate route --path /projects/:slug` and `pracht generate route --path /projects/:slug/settings` create them with the ids `projects-slug` and `projects-slug-settings`; run `pracht typegen` afterwards. To test your own component, swap in your route ids, paths, and params.
 
@@ -299,7 +299,7 @@ describe("ProjectHeader", () => {
 | `params` | What `useParams()` returns. Defaults to `{}` |
 | `routes` | The route table `<Link route>` builds hrefs from: `routes` in `src/pracht-routes.ts`, written by `pracht typegen` |
 
-The provider holds route state only. `useNavigate()` returns a function that does nothing, `useShellData()` returns `undefined`, and `useSearch()` returns the raw query strings rather than the values a route's `search` schema parses. Test navigation, shell data, and components that need parsed search values in Playwright.
+The provider holds route state only. `useNavigate()` returns a function that does nothing, and `useShellData()` returns `undefined`. `useSearch()` returns the raw query strings, not the values a route's `search` schema parses. Test navigation, shell data, and parsed search values in Playwright.
 
 ## 6. Test pages with Playwright
 

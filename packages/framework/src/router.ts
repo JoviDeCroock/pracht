@@ -812,7 +812,7 @@ export async function initClientRouter(options: InitClientRouterOptions): Promis
       NavigateContext.Provider as FunctionComponent<Record<string, unknown>>,
       { value: navigateValue },
       h(
-        PrachtRuntimeProvider as unknown as FunctionComponent<Record<string, unknown>>,
+        PrachtRuntimeProvider as FunctionComponent<Record<string, unknown>>,
         {
           data,
           params,

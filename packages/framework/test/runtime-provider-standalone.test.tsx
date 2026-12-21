@@ -3,7 +3,7 @@
 // recipe (examples/docs/src/routes/docs/recipes-testing.md): a component that
 // reads route state, rendered with nothing but `PrachtRuntimeProvider` — no
 // router, no server, no hydration state. Keep the two in step.
-import { render } from "preact";
+import { type ComponentProps, render } from "preact";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -123,5 +123,17 @@ describe("PrachtRuntimeProvider outside the pracht runtime", () => {
     expect(() =>
       render(<Link route="projects-slug-settings" params={{ slug: "pracht" }} />, scratch),
     ).toThrow("<Link route=...> must render inside a pracht route tree.");
+  });
+
+  it("keeps its props assignable to a plain record", () => {
+    // Typechecked: callers forward these props through Record<string, unknown> helpers.
+    const props: ComponentProps<typeof PrachtRuntimeProvider> = {
+      children: null,
+      data: undefined,
+      routeId: "projects-slug",
+      url: "/projects/pracht",
+    };
+    const bag: Record<string, unknown> = props;
+    expect(bag.routeId).toBe("projects-slug");
   });
 });
