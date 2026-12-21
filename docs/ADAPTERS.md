@@ -2286,7 +2286,10 @@ one static output directory on every request handler — Node, Cloudflare (a moc
 Node function, the static preview server — and on the dev middleware, behind
 one `fetch(path, init)` interface. Node-shaped targets run behind a real
 `node:http` server, so body limits and client disconnects are real. It runs in
-`pnpm test`.
+`pnpm test`. Closing a Node session stops its server and then calls
+`handler.drain()`, as the generated entry's shutdown does, so a regeneration a
+row left running finishes before the static directory is removed; a drain that
+times out fails the test.
 
 Rows cover encoded static paths (including the #471 escape case), media types,
 byte ranges, 413 with the default headers, the client disconnect signal in
