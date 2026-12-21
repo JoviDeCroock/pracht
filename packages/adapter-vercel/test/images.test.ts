@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,6 +20,7 @@ import {
 } from "../src/build-output.ts";
 
 const roots: string[] = [];
+const LOADER_CHUNK = "const u = `/_vercel/image?url=${encodeURIComponent(s)}&w=${w}`;\n";
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true });
@@ -179,12 +180,64 @@ describe("Vercel image optimization config", () => {
   it("rejects sizes and qualities Vercel cannot serve before writing anything", () => {
     const root = createBuildRoot();
     expect(() => write(root, { images: { sizes: [] } })).toThrow(
-      "vercelAdapter({ images: { sizes } }) must be a non-empty list of integers from 1 to",
+      "vercelAdapter({ images: { sizes } }) must be a non-empty list of at most 50 distinct integers from 1 to",
     );
-    expect(() => write(root, { images: { sizes: [640, 1.5] } })).toThrow(/got 1\.5\./);
+    expect(() => write(root, { images: { sizes: [640, 1.5] } })).toThrow(/got 1\.5\.$/);
     expect(() => write(root, { images: { qualities: [75, 101] } })).toThrow(
-      "vercelAdapter({ images: { qualities } }) must be a non-empty list of integers from 1 to 100; got 101.",
+      "vercelAdapter({ images: { qualities } }) must be a non-empty list of at most 20 distinct integers from 1 to 100; got 101.",
     );
+    expect(existsSync(join(root, ".vercel/output"))).toBe(false);
+  });
+
+  it("rejects undefined entries and holes instead of writing null", () => {
+    const root = createBuildRoot();
+    expect(() => write(root, { images: { sizes: [640, undefined as never, 0] } })).toThrow(
+      /images: \{ sizes \} \}\) must be .*; got undefined\.$/,
+    );
+    // eslint-disable-next-line no-sparse-arrays
+    const sparse = [640, , 1080] as number[];
+    expect(() => write(root, { images: { sizes: sparse } })).toThrow(/got undefined\.$/);
+    // eslint-disable-next-line no-sparse-arrays
+    const sparseQualities = [, 75] as number[];
+    expect(() => write(root, { images: { qualities: sparseQualities } })).toThrow(
+      /images: \{ qualities \} \}\) must be .*; got undefined\.$/,
+    );
+    expect(() => write(root, { images: { sizes: ["640"] as never } })).toThrow(/got "640"\.$/);
+  });
+
+  it("enforces the limits and enums of Vercel's images schema", () => {
+    const root = createBuildRoot();
+    const range = (count: number, from = 1) => Array.from({ length: count }, (_, i) => from + i);
+
+    // Limits apply after deduplication.
+    write(root, { images: { sizes: [...range(50), ...range(50)], qualities: range(20) } });
+    expect((readConfig(root).images as { sizes: number[] }).sizes).toHaveLength(50);
+    expect(() => write(root, { images: { sizes: range(51) } })).toThrow(
+      "images: { sizes } }) must be a non-empty list of at most 50 distinct integers from 1 to 9007199254740991, not 51 distinct values.",
+    );
+    expect(() => write(root, { images: { qualities: range(21) } })).toThrow(
+      "not 21 distinct values.",
+    );
+    expect(() =>
+      write(root, { images: { domains: range(51).map((i) => `cdn${i}.example.com`) } }),
+    ).toThrow("vercelAdapter({ images: { domains } }) must be at most 50 entries, not 51.");
+    expect(() =>
+      write(root, {
+        images: { localPatterns: range(28).map((i) => ({ pathname: `^/p${i}/.*$` })) },
+      }),
+    ).toThrow("images: { localPatterns } }) must be at most 27 entries, not 28.");
+    expect(() => write(root, { images: { minimumCacheTTL: 0 } })).toThrow(
+      "vercelAdapter({ images: { minimumCacheTTL } }) must be an integer from 1 to 315360000 seconds; got 0.",
+    );
+    expect(() => write(root, { images: { minimumCacheTTL: 60.5 } })).toThrow("got 60.5.");
+    expect(() => write(root, { images: { contentDispositionType: "download" as never } })).toThrow(
+      'vercelAdapter({ images: { contentDispositionType } }) must be "inline" or "attachment"; got "download".',
+    );
+    write(root, { images: { minimumCacheTTL: 315_360_000, contentDispositionType: "attachment" } });
+    expect(readConfig(root).images).toMatchObject({
+      minimumCacheTTL: 315_360_000,
+      contentDispositionType: "attachment",
+    });
   });
 
   it("writes the images option from the adapter's finalizeBuild", () => {
@@ -198,16 +251,17 @@ describe("Vercel image optimization config", () => {
   });
 
   it("warns when the server bundle uses vercelLoader without images enabled", () => {
-    const loaderChunk = "const u = `/_vercel/image?url=${encodeURIComponent(s)}&w=${w}`;\n";
-
-    const missing = createBuildRoot(loaderChunk);
+    const missing = createBuildRoot(LOADER_CHUNK);
     const missingContext = buildContext(missing);
     finalizeVercelBuild(missingContext, {});
     expect(missingContext.warnings).toEqual([
-      expect.stringContaining("Set vercelAdapter({ images: true })"),
+      expect.stringContaining(
+        "dist/server/chunks/routes.js contains a /_vercel/image?url= URL, so the app looks like it uses vercelLoader (a heuristic)",
+      ),
     ]);
+    expect(missingContext.warnings[0]).toContain("set vercelAdapter({ images: true })");
 
-    const enabled = createBuildRoot(loaderChunk);
+    const enabled = createBuildRoot(LOADER_CHUNK);
     const enabledContext = buildContext(enabled);
     finalizeVercelBuild(enabledContext, { images: true });
     expect(enabledContext.warnings).toEqual([]);
@@ -216,5 +270,67 @@ describe("Vercel image optimization config", () => {
     const unusedContext = buildContext(unused);
     finalizeVercelBuild(unusedContext, {});
     expect(unusedContext.warnings).toEqual([]);
+  });
+
+  it("warns when only a browser bundle uses vercelLoader", () => {
+    // `!import.meta.env.SSR && <Image loader={vercelLoader} />` in an island
+    // leaves the loader out of the server build entirely.
+    const root = createBuildRoot();
+    mkdirSync(join(root, "dist/client/assets"), { recursive: true });
+    writeFileSync(join(root, "dist/client/assets/Gallery-abc123.js"), LOADER_CHUNK, "utf-8");
+    const context = buildContext(root);
+    finalizeVercelBuild(context, {});
+    expect(context.warnings).toEqual([
+      expect.stringContaining(
+        "dist/client/assets/Gallery-abc123.js contains a /_vercel/image?url=",
+      ),
+    ]);
+  });
+
+  it("does not warn about text that merely names the endpoint", () => {
+    const root = createBuildRoot(
+      'const docs = "Vercel serves optimized images from /_vercel/image once enabled.";\n',
+    );
+    mkdirSync(join(root, "dist/client/assets"), { recursive: true });
+    writeFileSync(
+      join(root, "dist/client/assets/docs.js"),
+      "export const note = 'see /_vercel/image in the Build Output API docs';\n",
+      "utf-8",
+    );
+    // Prerendered prose is never scanned for this warning.
+    writeFileSync(
+      join(root, "dist/client/index.html"),
+      "<p>Requests look like <code>/_vercel/image?url=%2Fa.jpg&amp;w=640&amp;q=75</code>.</p>",
+      "utf-8",
+    );
+    const context = buildContext(root);
+    finalizeVercelBuild(context, {});
+    expect(context.warnings).toEqual([]);
+  });
+
+  it("warns when prerendered pages request widths or qualities the config does not allow", () => {
+    const page = (urls: string[]) =>
+      `<img src="${urls[0]}" srcset="${urls.map((url, i) => `${url} ${i + 1}x`).join(", ")}">`;
+    const url = (w: number, q: number) => `/_vercel/image?url=%2Fa.jpg&amp;w=${w}&amp;q=${q}`;
+
+    const allowed = createBuildRoot();
+    writeFileSync(join(allowed, "dist/client/index.html"), page([url(640, 75), url(1080, 75)]));
+    const allowedContext = buildContext(allowed);
+    finalizeVercelBuild(allowedContext, { images: true });
+    expect(allowedContext.warnings).toEqual([]);
+
+    const rejected = createBuildRoot();
+    mkdirSync(join(rejected, "dist/client/gallery"), { recursive: true });
+    writeFileSync(
+      join(rejected, "dist/client/gallery/index.html"),
+      page([url(500, 75), url(640, 90)]),
+    );
+    const rejectedContext = buildContext(rejected);
+    finalizeVercelBuild(rejectedContext, { images: { qualities: [50, 90] } });
+    expect(rejectedContext.warnings).toEqual([
+      expect.stringContaining(
+        "prerendered pages (first: gallery/index.html) request /_vercel/image with widths 500 missing from images.sizes and qualities 75 missing from images.qualities.",
+      ),
+    ]);
   });
 });

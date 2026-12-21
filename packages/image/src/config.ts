@@ -35,9 +35,10 @@ const defaults: ImageConfig = {
 let current: ImageConfig = defaults;
 
 /**
- * Configure `<Image>` globally. Call once at module scope (for example in
- * `src/routes.ts`) so the configuration applies on the server and in the
- * browser. Individual components can still override via props.
+ * Configure `<Image>` globally. Call once at module scope in a module that
+ * also re-exports `Image`, and import `Image` from that module everywhere, so
+ * the configuration applies on the server and in every browser bundle,
+ * islands included. Individual components can still override via props.
  */
 export function configureImage(overrides: Partial<ImageConfig>): void {
   current = {

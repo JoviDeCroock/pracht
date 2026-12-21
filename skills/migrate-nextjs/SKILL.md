@@ -1,6 +1,6 @@
 ---
 name: migrate-nextjs
-version: 1.10.6
+version: 1.10.7
 description: |
   Migrate a Next.js app (App or Pages Router) to pracht: pages, layouts,
   middleware, API routes, data fetching, metadata, `next.config` settings,
@@ -271,13 +271,15 @@ keep working.
 `fill` / `sizes` / `quality` / priority props. Static imports become
 `"./photo.jpg?pracht"` with `prachtImage()` from `@pracht/image/vite` and
 `pnpm add -D sharp` (build time, every target); `placeholder="blur"` keeps
-working. Loader per target:
+working. Set the loader with `configureImage()` in a module that re-exports
+`Image`, and import `Image` from it everywhere, islands included
+(`/add-images` Step 3). Loader per target:
 
 | Target | Loader |
 | --- | --- |
 | Node | `createImageHandler()` from `@pracht/image/node` + `sharp` as a runtime dependency; `localOrigin` = the `nodeAdapter({ canonicalOrigin })` value |
 | Cloudflare | `cloudflareLoader` (never bundle `sharp`) |
-| Vercel | `vercelLoader` + `vercelAdapter({ images: true })`; `next.config` `images.remotePatterns` globs become anchored regexes in `vercelAdapter({ images: { remotePatterns } })` |
+| Vercel | `vercelLoader` + `vercelAdapter({ images: true })`; `next.config` `images.remotePatterns` globs become anchored regexes in `vercelAdapter({ images: { remotePatterns } })`, and a `qualities` list must keep the `quality` the app requests (default 75) |
 | Netlify | `netlifyLoader` |
 | Static | `passthroughLoader`, or `?pracht&pracht-static` imports for build-time variants |
 

@@ -194,8 +194,14 @@ A loader is `({ src, width, quality }) => string`.
 | `netlifyLoader` | `/.netlify/images?url=…&w=…&q=…` | Netlify Image CDN (`images.remote_images` required for remote sources) |
 | `passthroughLoader` | `<src>` unchanged | static hosts without an image service (srcset is omitted) |
 
-Configure globally once (e.g. at the top of `src/routes.ts`, so it applies on
-the server and in the browser) and override per component when needed:
+Configure globally once, in a module that also re-exports `Image` (for
+example `src/components/image.ts`), and import `Image` from it everywhere.
+`configureImage()` sets module state in whichever bundle runs it: the
+`hydration: "islands"` bootstrap (`virtual:pracht/islands-client`) never
+imports the app manifest, so a call in `src/routes.ts` reaches the server and
+full-hydration bundles but not island chunks, which fall back to
+`defaultLoader` on their first client re-render. `e2e/islands-build.test.ts`
+covers the shared-module pattern. Override per component when needed:
 
 ```ts
 import { cloudflareLoader, configureImage } from "@pracht/image";
@@ -206,6 +212,8 @@ configureImage({
   // imageSizes: [16, 32, 48, 64, 96, 128, 256, 384],
   // quality: 75,
 });
+
+export { Image } from "@pracht/image";
 ```
 
 `createDefaultLoader("/my/endpoint")` builds a default-style loader for a
@@ -362,12 +370,16 @@ cancelled.
 - **adapter-vercel** — prefer `configureImage({ loader: vercelLoader })` with
   `vercelAdapter({ images: true })`, which writes the Build Output API
   `images` entry into `.vercel/output/config.json`. Its default `sizes` is
-  `VERCEL_DEFAULT_IMAGE_SIZES` in `adapter-vercel/src/build-output.ts`, a copy
+  `VERCEL_DEFAULT_IMAGE_SIZES` in `adapter-vercel/src/images.ts`, a copy
   of `DEFAULT_IMAGE_SIZES` ∪ `DEFAULT_DEVICE_SIZES`; `planSrcSet` only ever
   picks widths from that union, and `adapter-vercel/test/images.test.ts`
   asserts both facts so the copy cannot drift. Apps that change the
-  breakpoints pass `images.sizes` themselves. Without the option, the build
-  warns when a `dist/server` chunk contains `/_vercel/image`.
+  breakpoints pass `images.sizes` themselves; a custom `images.qualities`
+  must contain the configured `quality` (default 75), which the adapter
+  never adds silently. `vercelLoader` passes `src` through like every
+  provider loader, so local sources under a sub-path `base` must already
+  carry the base (`?pracht` imports do). SVG sources need
+  `dangerouslyAllowSVG` or a per-image `passthroughLoader`.
 - **adapter-netlify** — prefer `configureImage({ loader: netlifyLoader })`;
   allow remote sources with `[images].remote_images` in `netlify.toml`.
 - **Static hosts** — use `passthroughLoader`.

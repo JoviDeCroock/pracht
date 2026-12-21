@@ -1,6 +1,6 @@
 ---
 name: add-images
-version: 1.3.0
+version: 1.3.1
 description: |
   Wire `@pracht/image`: the CLS-safe `<Image>` component, the loader for each
   deploy target (Node endpoint, Cloudflare, Netlify, Vercel, passthrough for
@@ -44,11 +44,14 @@ when the app deploys to more than one target.
 
 Vercel note: `images: true` (`@pracht/adapter-vercel` 1.1+) makes `pracht
 build` write the `images` entry Vercel needs for `/_vercel/image`, allowing
-every default `<Image>` width and same-deployment sources. Remote sources need
+every default `<Image>` width, every quality, and same-deployment non-SVG
+sources. Remote sources need
 `images: { remotePatterns: [{ protocol: "https", hostname: "^images\\.example\\.com$" }] }`;
-custom `deviceSizes`/`imageSizes` need `images: { sizes: [...both lists] }`.
-On an older adapter, use `passthroughLoader` with `?pracht&pracht-static`
-imports.
+custom `deviceSizes`/`imageSizes` need `images: { sizes: [...both lists] }`;
+an `images.qualities` list must include the configured `quality` (default 75)
+and every per-image `quality`. Give SVGs `loader={passthroughLoader}`. Under a
+sub-path `base`, local `src` strings carry the base (`/docs/a.jpg`). On an
+older adapter, use `passthroughLoader` with `?pracht&pracht-static` imports.
 
 ## Step 2: Install
 
@@ -188,7 +191,7 @@ Then, against `pracht dev`:
 | Node: `curl -sI -H 'Accept: image/webp' 'localhost:3000/api/_pracht/image?url=%2Fbanner.jpg&w=640&q=75'` | `200`, `content-type: image/webp` |
 | Node: same with `url=https%3A%2F%2Fevil.example%2Fx.jpg` | `4xx` unless it matches `remotePatterns` |
 | Provider, on the production build: `srcset` URLs | `/cdn-cgi/image/…`, `/.netlify/images?…`, or `/_vercel/image?…` (these resolve only once deployed; then `curl -sI` one: `200`, `image/*`) |
-| Vercel: `jq .images .vercel/output/config.json` | `sizes` covering every `w=` in those URLs |
+| Vercel: `jq .images .vercel/output/config.json` | `sizes` covering every `w=` in those URLs, and `qualities` (if set) every `q=`; `pracht build` printed no `/_vercel/image` warning |
 | Static variants (no `loader` prop), after `pracht build` + `pracht preview` (Netlify/Vercel: `netlify dev` / `vercel dev`, local runtimes) | content-hashed URLs, WebP except SVG/animated: several → `w` srcset, one → `src` only |
 
 Run `/audit-bundles` or `/audit-seo` if this was part of a performance pass.

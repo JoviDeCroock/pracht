@@ -43,12 +43,17 @@ import hero from "./hero.jpg?pracht"; // { src, width, height, blurDataURL }
 <Image src={hero} alt="Hero" placeholder="blur" />;
 ```
 
-For Netlify deployments, configure the native image service once in `src/routes.ts`:
+For Netlify deployments, configure the native image service once in a module
+that re-exports `Image`, and import `Image` from it everywhere so island
+bundles get the loader too:
 
 ```ts
+// src/components/image.ts
 import { configureImage, netlifyLoader, passthroughLoader } from "@pracht/image";
 
 configureImage({ loader: import.meta.env.DEV ? passthroughLoader : netlifyLoader });
+
+export { Image } from "@pracht/image";
 ```
 
 Allow remote sources with `[images].remote_images` in `netlify.toml`; local

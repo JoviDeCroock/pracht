@@ -1505,12 +1505,17 @@ cache.
   `PRACHT_REVALIDATE_TOKEN` set.
 - **Image Optimization**: `vercelAdapter({ images })` adds an `images` entry
   to `config.json` (`resolveVercelImagesConfig` in
-  `adapter-vercel/src/build-output.ts`), without which Vercel answers `404`
-  on `/_vercel/image`. `true` writes `domains: []` and every width
-  `<Image>` requests by default; an object is copied through with `sizes`
-  and `qualities` validated, sorted, and deduplicated. Unset, nothing is
-  written, and `finalizeVercelBuild` warns if the server bundle contains a
-  `/_vercel/image` URL (see [IMAGES.md](./IMAGES.md)).
+  `adapter-vercel/src/images.ts`, loaded only by the build module), without
+  which Vercel answers `404` on `/_vercel/image`. `true` writes
+  `domains: []` and every width `<Image>` requests by default; an object is
+  copied through with `sizes` and `qualities` validated, sorted, and
+  deduplicated, and every field checked against the item limits and enums
+  of Vercel's `images` schema. Unset, nothing is written, and
+  `finalizeVercelBuild` warns when an emitted `dist/server` or client
+  script contains `/_vercel/image?url=` (a heuristic: client scripts catch
+  browser-only islands). Set, it warns when prerendered HTML requests a
+  `w` or `q` the config does not allow; per-request pages are not checked
+  (see [IMAGES.md](./IMAGES.md)).
 - **Route budget**: Vercel rejects a deployment with more than 2,048 routes on
   Hobby and Pro plans. Each SSG page costs one rewrite route and each ISG page
   one prerender-function route; the `Accept: text/markdown`, non-canonical

@@ -1,5 +1,5 @@
 import type { PrachtAdapter } from "@pracht/core/adapter";
-import type { VercelImagesOption } from "./build-output.ts";
+import type { VercelImagesOption } from "./images.ts";
 import {
   captureISGSnapshot,
   createISGRegenerationRequest,
@@ -66,9 +66,10 @@ export interface VercelServerEntryModuleOptions {
 export interface VercelAdapterConfig extends VercelServerEntryModuleOptions {
   /**
    * Enable Vercel Image Optimization (`/_vercel/image`) for `vercelLoader`
-   * from `@pracht/image`. `true` allows every width `<Image>` requests and
-   * same-deployment sources; pass an object to allow remote sources or tune
-   * caching and formats.
+   * from `@pracht/image`. `true` allows the widths `<Image>` requests with
+   * its default breakpoints, any quality, and non-SVG sources from the same
+   * deployment. Pass an object to list custom `configureImage()` sizes, allow
+   * remote sources, or tune caching and formats.
    */
   images?: VercelImagesOption;
 }
@@ -577,7 +578,7 @@ export type {
   VercelImageRemotePattern,
   VercelImagesOption,
   VercelImagesOptions,
-} from "./build-output.ts";
+} from "./images.ts";
 
 // The contract the factory returns, re-exported so a value of it can be named
 // from this package alone.
