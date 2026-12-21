@@ -9,6 +9,7 @@ import { readServerEntry } from "@pracht/core/adapter";
 import { requirePositiveInteger } from "../utils.js";
 import { readProjectConfig, type ProjectConfig } from "../project.js";
 import { findWranglerConfig } from "../wrangler-config.js";
+import { installCommand } from "../package-manager.js";
 import { runBuild } from "./build.js";
 
 const SERVER_ENTRY = "dist/server/server.js";
@@ -84,7 +85,7 @@ export default defineCommand({
         throw new Error(
           [
             "`pracht preview` needs wrangler to serve Cloudflare builds, but it was not found in node_modules or on your PATH.",
-            "Install it with `npm install --save-dev wrangler` (or `pnpm add -D wrangler`) and re-run `pracht preview`.",
+            `Install it with \`${installCommand("wrangler", { dev: true, root })}\` and re-run \`pracht preview\`.`,
           ].join("\n"),
         );
       }

@@ -11,6 +11,7 @@ import {
   createRepoTempDir,
   repoRoot,
   runCli,
+  runCliStatus,
   writeManifestApp,
   writePagesApp,
   writeProjectFile,
@@ -118,13 +119,12 @@ describe("@pracht/cli generate", () => {
 
     // With an e2e directory the test is emitted by default.
     writeProjectFile(appDir, "e2e/.gitkeep", "");
+    writeProjectFile(appDir, "yarn.lock", "");
     const result = JSON.parse(
       runCli(["generate", "route", "--path", "/blog/:slug", "--json"], { cwd: appDir }).stdout,
     );
     expect(result.created).toContain("e2e/blog-slug.spec.ts");
-    expect(result.notes).toEqual([
-      expect.stringContaining("npm install --save-dev @playwright/test"),
-    ]);
+    expect(result.notes).toEqual([expect.stringContaining("Run: yarn add -D @playwright/test")]);
 
     const testSource = readFileSync(join(appDir, "e2e/blog-slug.spec.ts"), "utf-8");
     expect(testSource).toContain('test("renders /blog/:slug"');
@@ -302,6 +302,7 @@ export default {
   it("scaffolds a self-naming capability module for pages apps", () => {
     const appDir = createTempDir("pracht-cli-pages-capability-");
     writePagesApp(appDir);
+    writeProjectFile(appDir, "pnpm-lock.yaml", "");
 
     const result = spawnSync(
       process.execPath,
@@ -325,9 +326,31 @@ export default {
     expect(payload.created).toEqual(["src/capabilities/notes-search.ts"]);
     // The directory is the registry in pages mode; nothing to update.
     expect(payload.updated).toEqual([]);
+    expect(payload.notes).toEqual([expect.stringContaining("Run: pnpm add @pracht/capabilities")]);
 
     const source = readFileSync(join(appDir, "src/capabilities/notes-search.ts"), "utf-8");
     expect(source).toContain('name: "notes.search",');
+  });
+
+  it("prints the install command for the app's package manager when @pracht/capabilities is missing", () => {
+    const appDir = createTempDir("pracht-cli-manifest-capability-bun-");
+    writeManifestApp(appDir);
+    writeProjectFile(appDir, "bun.lock", "");
+
+    const generated = JSON.parse(
+      runCli(["generate", "capability", "--name", "notes.search", "--json"], { cwd: appDir })
+        .stdout,
+    );
+    expect(generated.notes).toEqual([expect.stringContaining("Run: bun add @pracht/capabilities")]);
+
+    const doctor = runCliStatus(["doctor", "--json"], { cwd: appDir });
+    const report = JSON.parse(doctor.stdout);
+    expect(report.checks).toContainEqual(
+      expect.objectContaining({
+        status: "error",
+        message: expect.stringContaining("Install it (`bun add @pracht/capabilities`)"),
+      }),
+    );
   });
 
   it("refuses to duplicate an existing pages middleware extension", () => {

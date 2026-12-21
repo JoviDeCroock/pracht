@@ -41,6 +41,7 @@ import {
   routeIdFromPath,
   titleFromPath,
 } from "./generate-paths.js";
+import { installCommand } from "../package-manager.js";
 import {
   buildApiRouteSource,
   buildCapabilityModuleSource,
@@ -368,7 +369,7 @@ function maybeGenerateSmokeTest(
   if (!hasPlaywrightDependency(project.root)) {
     result.notes ??= [];
     result.notes.push(
-      "The generated smoke test imports `@playwright/test`, which is not installed yet. Install it with your package manager (for example: npm install --save-dev @playwright/test).",
+      `The generated smoke test imports \`@playwright/test\`, which is not installed yet. Run: ${installCommand("@playwright/test", { dev: true, root: project.root })}`,
     );
   }
 }
@@ -683,11 +684,14 @@ export function generateCapability(args: CapabilityArgs, project: ProjectConfig)
     }),
   );
 
+  // The generated module imports `@pracht/capabilities`, which is a separate
+  // package. Say so here rather than letting the app 500 at request time and
+  // report the capability as private everywhere until `pracht verify` runs.
   const capabilitiesNote = hasCapabilitiesDependency(project.root)
     ? {}
     : {
         notes: [
-          "This module imports `@pracht/capabilities`, which is not installed yet. Run: npm install @pracht/capabilities",
+          `This module imports \`@pracht/capabilities\`, which is not installed yet. Run: ${installCommand("@pracht/capabilities", { root: project.root })}`,
         ],
       };
 
@@ -705,16 +709,7 @@ export function generateCapability(args: CapabilityArgs, project: ProjectConfig)
   return {
     created: [displayPath(project.root, capabilityFile)],
     kind: "capability",
-    // The generated module imports `@pracht/capabilities`, which is a separate
-    // package. Say so here rather than letting the app 500 at request time and
-    // report the capability as private everywhere until `pracht verify` runs.
-    ...(hasCapabilitiesDependency(project.root)
-      ? {}
-      : {
-          notes: [
-            "This module imports `@pracht/capabilities`, which is not installed yet. Run: npm install @pracht/capabilities",
-          ],
-        }),
+    ...capabilitiesNote,
     updated: [displayPath(project.root, manifestPath)],
   };
 }

@@ -1,17 +1,14 @@
 import { spawn } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import {
-  installCommand,
-  isMissingPackage,
-  missingOptionalDependencyError,
-} from "../src/optional-dependency.ts";
+import { isMissingPackage, missingOptionalDependencyError } from "../src/optional-dependency.ts";
 import { McpToolServer } from "../src/mcp-tool-server.ts";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -72,17 +69,29 @@ describe("@pracht/cli agent tooling dependencies", () => {
     });
     expect(isMissingPackage(transitive, "playwright-core")).toBe(false);
 
-    expect(installCommand("playwright-core", "pnpm/11.3.0 npm/? node/v22")).toBe(
-      "pnpm add -D playwright-core",
-    );
-    expect(installCommand("playwright-core", "")).toBe("npm install -D playwright-core");
-    expect(
-      missingOptionalDependencyError("playwright-core", "Driving Chrome for WebMCP checks", missing)
-        .message,
-    ).toBe(
-      "Driving Chrome for WebMCP checks needs playwright-core, which @pracht/cli does not install by default. " +
-        `Add it to the app: ${installCommand("playwright-core")}`,
-    );
+    // The hint names the package manager of the app the command runs in.
+    const app = mkdtempSync(join(tmpdir(), "pracht-optional-dep-"));
+    mkdirSync(join(app, ".git"));
+    writeFileSync(join(app, "package.json"), "{}");
+    writeFileSync(join(app, "yarn.lock"), "");
+    vi.spyOn(process, "cwd").mockReturnValue(app);
+    vi.stubEnv("npm_config_user_agent", "");
+    try {
+      expect(
+        missingOptionalDependencyError(
+          "playwright-core",
+          "Driving Chrome for WebMCP checks",
+          missing,
+        ).message,
+      ).toBe(
+        "Driving Chrome for WebMCP checks needs playwright-core, which @pracht/cli does not install by default. " +
+          "Add it to the app: yarn add -D playwright-core",
+      );
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      rmSync(app, { force: true, recursive: true });
+    }
   });
 });
 

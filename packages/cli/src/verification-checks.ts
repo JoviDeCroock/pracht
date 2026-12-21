@@ -2,6 +2,7 @@ import { dirname, extname, relative, resolve } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 
 import { formatBytes } from "./bundle-report.js";
+import { installCommand } from "./package-manager.js";
 import { hasNamedMiddlewareExport, maskCommentsAndStrings } from "@pracht/capabilities/static";
 import { parseAst } from "vite";
 
@@ -1366,7 +1367,7 @@ function collectCapabilitiesDependencyCheck(
     createCheck(
       "error",
       "The app registers capabilities but `@pracht/capabilities` is not in package.json. " +
-        "Install it (`npm install @pracht/capabilities`) — without it capability dispatch " +
+        `Install it (\`${installCommand("@pracht/capabilities", { root: project.root })}\`) — without it capability dispatch ` +
         "answers 500 at runtime and capability metadata reads as private/unknown in the dev " +
         "banner and `pracht inspect capabilities`.",
     ),

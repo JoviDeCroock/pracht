@@ -4,14 +4,7 @@
  * app's install stays small.
  */
 
-/** The dev-dependency install command for the package manager running the CLI. */
-export function installCommand(packageName: string, userAgent = process.env.npm_config_user_agent) {
-  const manager = userAgent?.split("/")[0];
-  if (manager === "pnpm") return `pnpm add -D ${packageName}`;
-  if (manager === "yarn") return `yarn add -D ${packageName}`;
-  if (manager === "bun") return `bun add -d ${packageName}`;
-  return `npm install -D ${packageName}`;
-}
+import { installCommand } from "./package-manager.js";
 
 /** Whether `error` says `packageName` itself (not one of its imports) is not installed. */
 export function isMissingPackage(error: unknown, packageName: string): boolean {
@@ -30,7 +23,7 @@ export function missingOptionalDependencyError(
 ): Error {
   return new Error(
     `${feature} needs ${packageName}, which @pracht/cli does not install by default. ` +
-      `Add it to the app: ${installCommand(packageName)}`,
+      `Add it to the app: ${installCommand(packageName, { dev: true })}`,
     cause === undefined ? undefined : { cause },
   );
 }

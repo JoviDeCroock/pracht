@@ -295,7 +295,7 @@ pracht verify webmcp --start "pracht preview" --scenario evals/notes-webmcp.eval
 
 It launches an installed Chrome 150+ with WebMCP testing enabled and visits each route that activates page tools. It exits 1 on startup failure, unsupported APIs, registration failure, or drift, including tools left behind after navigation. The dev-only `pracht_*` tools are ignored.
 
-Add `playwright-core` as a dev dependency (`npm install -D playwright-core`). pracht never downloads a browser, so pin one in CI with `--browser`.
+Add `playwright-core` as a dev dependency; when it is missing, the command names the install command for your package manager. pracht never downloads a browser, so pin one in CI with `--browser`.
 
 | Flag | Effect |
 | --- | --- |

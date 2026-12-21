@@ -279,7 +279,7 @@ test("renders /blog/:slug", async ({ page }) => {
 });
 ```
 
-`--test` forces the test and `--no-test` skips it (`test` in the MCP tool). Without Playwright installed, the generator prints the `@playwright/test` install command.
+`--test` forces the test and `--no-test` skips it (`test` in the MCP tool). Without Playwright installed, the generator prints the command that installs `@playwright/test` with your app's package manager.
 
 ## Agent skills
 
