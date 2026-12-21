@@ -112,11 +112,8 @@ operation should be callable by both a person and an agent; keep file uploads
 and non-JSON payloads in API routes.
 
 **Install the package first** — capability modules import it and it is not part
-of the default scaffold:
-
-\`\`\`bash
-npm install @pracht/capabilities
-\`\`\`
+of the default scaffold. Add \`@pracht/capabilities\` to the app's dependencies
+with the package manager the app already uses (its lockfile says which).
 
 \`\`\`ts
 // src/capabilities/notes-search.ts

@@ -72,16 +72,12 @@ describe("@pracht/cli agent tooling dependencies", () => {
     });
     expect(isMissingPackage(transitive, "playwright-core")).toBe(false);
 
-    expect(installCommand("playwright-core", "pnpm/11.3.0 npm/? node/v22")).toBe(
-      "pnpm add -D playwright-core",
-    );
-    expect(installCommand("playwright-core", "")).toBe("npm install -D playwright-core");
     expect(
       missingOptionalDependencyError("playwright-core", "Driving Chrome for WebMCP checks", missing)
         .message,
     ).toBe(
       "Driving Chrome for WebMCP checks needs playwright-core, which @pracht/cli does not install by default. " +
-        `Add it to the app: ${installCommand("playwright-core")}`,
+        `Add it to the app: ${installCommand("playwright-core", { dev: true })}`,
     );
   });
 });
