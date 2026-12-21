@@ -609,8 +609,8 @@ importers:
         specifier: workspace:^
         version: link:../framework
       '@tanstack/preact-query':
-        specifier: ^5.91.0
-        version: 5.103.1(preact@11.0.1)
+        specifier: ^5.104.2
+        version: 5.108.7(preact@11.0.1)
       preact:
         specifier: 11.0.1
         version: 11.0.1(preact-render-to-string@6.7.0)
@@ -2167,13 +2167,13 @@ packages:
   '@tabler/icons@3.41.1':
     resolution: {integrity: sha512-OaRnVbRmH2nHtFeg+RmMJ/7m2oBIF9XCJAUD5gQnMrpK9f05ydj8MZrAf3NZQqOXyxGN1UBL0D5IKLLEUfr74Q==}
 
-  '@tanstack/preact-query@5.103.1':
-    resolution: {integrity: sha512-x24ZNupkOBMgsm175Jy4d9SgkCEKfgFATDSnBxxsxbR8jLtQ6/VLiC7e3HO8nKwgwTlknl8IYH2EwT0XrZVpng==}
+  '@tanstack/preact-query@5.108.7':
+    resolution: {integrity: sha512-b4E24OWRXmfudtWR7oEtx5tl9UDq4W23yWf55FB2d1bTocOjWgX9Cp3nhFGr5f585mP8mxvdcWnYYdHuZgO2mQ==}
     peerDependencies:
-      preact: ^10.0.0
+      preact: ^10.0.0 || ^11.0.0-0
 
-  '@tanstack/query-core@5.103.1':
-    resolution: {integrity: sha512-rms8HqTGp6zA00dM+cUQ2eBcgzNJefuu5CAMB37i/6MiGT1zulPOytCFu2a0qjLqVR2n1jENPj9woqFQNuCzWA==}
+  '@tanstack/query-core@5.108.7':
+    resolution: {integrity: sha512-xtKF9iDnfshAv9PCytGLAjt7CmZASPhDLa+7CacrrvvAo4ZEMyIlYxM0hcXHsWjoMzbLuPlqcgungQibpaDsyA==}
 
   '@tsrx/core@0.0.8':
     resolution: {integrity: sha512-QDgfWmjiDpFV8YJU2LQracvO9bTWQcLrvhPf5/i5NrpksO+XOXt+uZUY+l4GUce8lyu2Q1Llqz65EMzAzXLbVA==}
@@ -4565,12 +4565,12 @@ snapshots:
 
   '@tabler/icons@3.41.1': {}
 
-  '@tanstack/preact-query@5.103.1(preact@11.0.1)':
+  '@tanstack/preact-query@5.108.7(preact@11.0.1)':
     dependencies:
-      '@tanstack/query-core': 5.103.1
+      '@tanstack/query-core': 5.108.7
       preact: 11.0.1(preact-render-to-string@6.7.0)
 
-  '@tanstack/query-core@5.103.1': {}
+  '@tanstack/query-core@5.108.7': {}
 
   '@tsrx/core@0.0.8':
     dependencies:

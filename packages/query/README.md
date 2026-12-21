@@ -11,11 +11,11 @@ built on `@tanstack/preact-query`.
 - A successful non-`read` capability call invalidates queries, the same way
   pracht revalidates route data.
 
-It needs Preact 10, the version `@tanstack/preact-query` supports. New projects
-start on Preact 11, so install Preact 10 alongside it:
+It works on Preact 10 and 11. On Preact 11, `@tanstack/preact-query` needs
+5.104.2 or newer:
 
 ```bash
-npm install @pracht/query @tanstack/preact-query preact@^10
+npm install @pracht/query @tanstack/preact-query
 ```
 
 ## Quick start

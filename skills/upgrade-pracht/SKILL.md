@@ -54,9 +54,9 @@ core than the app has. Read the target versions' peers before installing:
 npm view <pkg>@<target> peerDependencies
 ```
 
-Check each peer against the app — notably `vite`, `preact` (`@pracht/query`
-accepts Preact 10 only), `preact-render-to-string`, `wrangler`, `sharp`,
-`playwright-core`, `@tanstack/preact-query`. Never force a conflict through
+Check each peer against the app — notably `vite`, `preact`,
+`preact-render-to-string`, `wrangler`, `sharp`, `playwright-core`,
+`@tanstack/preact-query`. Never force a conflict through
 with `--legacy-peer-deps` or `--force`: a second core copy splits the runtime.
 Coming from core 0.x, read every `### Major Changes` entry up to 1.0.0.
 
