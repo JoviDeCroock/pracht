@@ -7,10 +7,10 @@ This recipe connects [`@tanstack/preact-query`](https://tanstack.com/query) to p
 
 ## 1. Install
 
-`@tanstack/preact-query` supports Preact 10, and new pracht projects start on Preact 11, so install Preact 10 alongside it:
+Install `@pracht/query` next to TanStack's Preact adapter. Both work on Preact 10 and 11; on Preact 11, `@tanstack/preact-query` needs 5.104.2 or newer:
 
 ```bash
-pnpm add @pracht/query @tanstack/preact-query preact@^10
+pnpm add @pracht/query @tanstack/preact-query
 ```
 
 ## 2. Register the app root
