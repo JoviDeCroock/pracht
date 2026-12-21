@@ -227,10 +227,11 @@ Pracht plan (base: origin/main)
 ~ route /app/billing  middleware: [auth] → [auth, audit]
 - api   /api/legacy-webhook
 ! capability notes.purge  now exposed via mcp — reachable by agents
+! config api.middleware: [auth] → []
 + constraint require-middleware /app/**  middleware=["auth"]
 ```
 
-The diff lists only the routes, API endpoints, capabilities, and constraints that changed. `--markdown` formats it for a PR comment.
+The diff lists only the routes, API endpoints, capabilities, constraints, and app-level access settings (`api` and `agents` in `defineApp()`) that changed. `--markdown` formats it for a PR comment.
 
 `pracht verify` fails when the committed snapshot is stale and tells you to run `pracht plan --write`.
 
@@ -240,12 +241,15 @@ A `!` marks a change that widened what agents can reach or weakened a guard:
 
 - a new exposure
 - a `destructive` capability reclassified out of the confirmation flow
-- an `agentPolicy` downgraded from `require`
-- dropped middleware
+- an `agentPolicy` or `agents.webBotAuth.policy` downgraded from `require`, judged by the policy each capability actually enforces
+- dropped middleware, on a capability or in `api.middleware`
+- a removed per-tool `expose.mcp.scopes` entry, or a removed OAuth `requiredScopes` entry
+- a newly trusted party: an OAuth authorization server, a Web Bot Auth key or directory, or an `agents.mcp.allowedOrigins` entry
+- `api.requireSameOrigin` turned off, `agents.confirmation.mode` switched away from `"human"`, or a Web Bot Auth `requireComponents` entry dropped
 - an input schema that accepts more: a removed `required` field, an opened `additionalProperties`, or a raised bound, including nested ones (`input.limit: maximum raised (50 → 5000)`)
 - enabling `agents.mcp`, or `agents.mcp.destructive` once a destructive MCP tool can be served
 
-Narrowings and removals are not marked. When anything widened, `--markdown` adds a callout above the diff, and `pracht report` carries it into the PR body.
+Narrowings, added guards, and removed exposure are not marked. When anything widened, `--markdown` adds a callout above the diff, and `pracht report` carries it into the PR body.
 
 ## PR reports from machine truth
 

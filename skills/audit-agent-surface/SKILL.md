@@ -1,6 +1,6 @@
 ---
 name: audit-agent-surface
-version: 1.2.3
+version: 1.2.4
 description: |
   Inventory what agents can reach in a pracht app (capability exposure, `agents`
   trust config, MCP auth, `llms.txt`, Markdown, OpenAPI) and report anything
@@ -208,12 +208,11 @@ A non-zero `plan` exit means "cannot answer": quote the error.
 | `baseResolved: null` with `baseStatus` `no-snapshot` / `not-a-repo` | No baseline: report "cannot answer" with the status; do not run `plan --write` |
 | `staleSnapshot: true` | The committed snapshot lags the code; report the comparison as unreliable |
 | `diff.widensAgentSurface` | Headline answer |
-| `diff.capabilityChanges[]` with `severity: "warn"` | New exposure, destructive reclassification, downgraded `agentPolicy`, dropped middleware, loosened input schema |
+| `diff.capabilityChanges[]` with `severity: "warn"` | New exposure, destructive reclassification, downgraded `agentPolicy` (judged against the app default), dropped middleware, removed per-tool MCP scope, loosened input schema |
 | `diff.mcpEndpointChange`, `mcpDestructiveChange`, `mcpAuthenticationChange`, `mcpAuthChanges` | Endpoint enabled, destructive switch, OAuth removed, required scope removed, new trusted issuer |
+| `diff.configChanges[]` on a `!` line | `api.middleware` entry dropped, `api.requireSameOrigin` off, `agents.webBotAuth.policy` relaxed from `require`, new Web Bot Auth key or directory, dropped `requireComponents`, new `agents.mcp.allowedOrigins` entry, `agents.confirmation.mode` no longer `human` |
 
-`plan` misses a removed per-tool `expose.mcp.scopes` and any `api.middleware`
-or `webBotAuth.policy` change: read `git diff <target-ref> -- src` for those
-and re-judge changed guards per Step 2. Report every widening with
+Re-judge every changed guard per Step 2, and report every widening with
 before/after.
 
 ## Step 9: The no-agent-surface case

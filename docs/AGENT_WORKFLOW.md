@@ -48,6 +48,7 @@ do" has a canonical answer that is not the raw code diff.
   - route /legacy
   + api   /api/webhooks/stripe  methods=[POST]
   ! capability notes.purge  now exposed via mcp — reachable by agents
+  ! config api.middleware: [auth] → []
   ~ capability notes.search  HTTP path /api/capabilities/notes/search → /api/search
   + constraint require-middleware /app/**  middleware=["auth"]
   ```
@@ -67,6 +68,32 @@ do" has a canonical answer that is not the raw code diff.
   when at least one declared destructive MCP capability can actually be served.
   When anything widened, `--markdown` puts a callout above the diff instead of
   leaving it to be spotted in the fence.
+
+- Per-tool MCP scopes (`expose.mcp.scopes`) diff as `mcp-scopes-removed` (`!`) and
+  `mcp-scopes-added`, compared only while the capability stays on the `mcp`
+  transport — gaining or losing that transport is already an exposure line.
+  `agentPolicy` changes are judged by the *effective* policy (the explicit
+  value, else the snapshot's `webBotAuth.policy`, else `observe`), so dropping
+  an explicit `require` under a `require` default is not a widening and an
+  explicit `observe` under one is.
+
+- App-level access settings that no route or capability entry carries are
+  `config` lines (`GraphDiff.configChanges`, `FieldChange`s keyed by their
+  `defineApp()` path): `api.middleware`, `api.requireSameOrigin`,
+  `agents.webBotAuth.{policy,keys,directories,requireComponents}`,
+  `agents.mcp.allowedOrigins`, and `agents.confirmation.mode`. A `!` marks a
+  dropped guard (middleware, same-origin, `require` policy, a required
+  signature component, `human` confirmation) or a newly trusted party (key,
+  directory, browser origin). The snapshot fields behind them
+  (`apiMiddleware`, `apiRequireSameOrigin`, `webBotAuth`, `mcpAllowedOrigins`,
+  `confirmationMode`) are written only when non-default, so an app that sets
+  none of them keeps a byte-identical snapshot across the upgrade; an app that
+  does gets one stale snapshot to rewrite, and a base snapshot from before the
+  upgrade reads as the defaults, so that app's first plan reports its
+  non-default settings as changes (a new trusted key or a disabled same-origin
+  check as `!`). Web Bot Auth keys are recorded by
+  their public `x`. Not tracked yet: `webBotAuth.clockSkewSeconds` /
+  `maxLifetimeSeconds` and `agents.confirmation.ttlSeconds` / `singleUse`.
 
 - `--markdown` emits the same diff fenced for a PR comment; `--json` is the full
   structured payload (`PlanReport`). Per-route gzip sizes are annotated when the

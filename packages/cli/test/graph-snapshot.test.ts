@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { defineCapability } from "@pracht/capabilities";
 import {
   serializeAppRoutes,
@@ -13,7 +17,10 @@ import {
   formatPlanText,
   GRAPH_SNAPSHOT_VERSION,
   normalizeGraphSnapshot,
+  readGraphSnapshotFromDisk,
+  serializeAccessConfig,
   serializeGraphSnapshot,
+  writeGraphSnapshot,
   type GraphSnapshot,
 } from "../src/graph-snapshot.js";
 
@@ -721,5 +728,250 @@ describe("plan formatters with capability changes", () => {
 
     expect(markdown).not.toContain("widens what agents can reach");
     expect(markdown).toContain("~ capability notes.search  HTTP path");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// App-level access config: API middleware, same-origin, agent trust settings
+// ---------------------------------------------------------------------------
+
+describe("access config diff", () => {
+  const webBotAuth = {
+    directories: ["https://agents.example"],
+    keys: ["key-a"],
+    policy: "require" as const,
+    requireComponents: ["@method", "@path"],
+  };
+
+  function plan(base: Partial<GraphSnapshot>, head: Partial<GraphSnapshot>) {
+    const diff = diffGraphSnapshots(makeSnapshot(base), makeSnapshot(head));
+    return { diff, text: formatPlanText(diff, { base: "origin/main" }) };
+  }
+
+  it("flags removing API middleware, but not adding it", () => {
+    const loosened = plan({ apiMiddleware: ["auth", "rateLimit"] }, { apiMiddleware: ["auth"] });
+    expect(loosened.diff.configChanges).toEqual([
+      { field: "api.middleware", from: ["auth", "rateLimit"], to: ["auth"] },
+    ]);
+    expect(loosened.diff.widensAgentSurface).toBe(true);
+    expect(loosened.text).toContain("! config api.middleware: [auth, rateLimit] → [auth]");
+    expect(loosened.text).toContain("weakens a guard (! lines)");
+
+    const tightened = plan({}, { apiMiddleware: ["auth"] });
+    expect(tightened.diff.widensAgentSurface).toBe(false);
+    expect(tightened.text).toContain("~ config api.middleware: [] → [auth]");
+  });
+
+  it("flags turning off the API same-origin check", () => {
+    const disabled = plan({}, { apiRequireSameOrigin: false });
+    expect(disabled.diff.widensAgentSurface).toBe(true);
+    expect(disabled.text).toContain("! config api.requireSameOrigin: true → false");
+
+    const enabled = plan({ apiRequireSameOrigin: false }, {});
+    expect(enabled.diff.widensAgentSurface).toBe(false);
+    expect(enabled.text).toContain("~ config api.requireSameOrigin: false → true");
+  });
+
+  it("flags relaxing the Web Bot Auth policy, including removing the block", () => {
+    const relaxed = plan({ webBotAuth }, { webBotAuth: { ...webBotAuth, policy: "observe" } });
+    expect(relaxed.diff.widensAgentSurface).toBe(true);
+    expect(relaxed.text).toContain("! config agents.webBotAuth.policy: require → observe");
+
+    const removed = plan({ webBotAuth }, {});
+    expect(removed.diff.widensAgentSurface).toBe(true);
+    expect(removed.text).toContain("! config agents.webBotAuth.policy: require → observe");
+    // Dropping trust roots and requirements together: only the dropped
+    // requirement is a loosening.
+    expect(removed.text).toContain("~ config agents.webBotAuth.keys: [key-a] → []");
+    expect(removed.text).toContain(
+      "! config agents.webBotAuth.requireComponents: [@method, @path] → []",
+    );
+
+    const required = plan({}, { webBotAuth });
+    expect(required.diff.widensAgentSurface).toBe(true);
+    expect(required.text).toContain("~ config agents.webBotAuth.policy: observe → require");
+    // A new trusted key or directory is a loosening even while tightening the policy.
+    expect(required.text).toContain("! config agents.webBotAuth.keys: [] → [key-a]");
+    expect(required.text).toContain(
+      "! config agents.webBotAuth.directories: [] → [https://agents.example]",
+    );
+
+    const strictPolicyOnly = plan(
+      { webBotAuth: { ...webBotAuth, policy: "observe" } },
+      { webBotAuth },
+    );
+    expect(strictPolicyOnly.diff.widensAgentSurface).toBe(false);
+  });
+
+  it("flags new MCP browser origins and dropping human approval", () => {
+    const widened = plan(
+      { mcpAllowedOrigins: ["https://a.example"], confirmationMode: "human" },
+      { mcpAllowedOrigins: ["https://a.example", "https://b.example"] },
+    );
+    expect(widened.diff.widensAgentSurface).toBe(true);
+    expect(widened.text).toContain(
+      "! config agents.mcp.allowedOrigins: [https://a.example] → [https://a.example, https://b.example]",
+    );
+    expect(widened.text).toContain("! config agents.confirmation.mode: human → token");
+
+    const narrowed = plan(
+      { mcpAllowedOrigins: ["https://a.example"] },
+      { confirmationMode: "human" },
+    );
+    expect(narrowed.diff.widensAgentSurface).toBe(false);
+    expect(narrowed.text).toContain("~ config agents.mcp.allowedOrigins: [https://a.example] → []");
+    expect(narrowed.text).toContain("~ config agents.confirmation.mode: token → human");
+  });
+
+  it("counts access config changes in the markdown summary", () => {
+    const diff = diffGraphSnapshots(makeSnapshot({ apiMiddleware: ["auth"] }), makeSnapshot());
+    const markdown = formatPlanMarkdown(diff, { base: "origin/main" });
+    expect(markdown).toContain("1 access config change.");
+    expect(markdown).toContain(
+      "⚠️ **This change widens what agents can reach or weakens a guard.**",
+    );
+    expect(markdown).toContain("! config api.middleware: [auth] → []");
+  });
+
+  it("writes only non-default settings, so other snapshots stay current", () => {
+    const defaults = normalizeGraphSnapshot(
+      makeSnapshot({
+        apiMiddleware: [],
+        mcpAllowedOrigins: [],
+        apiRequireSameOrigin: undefined,
+        confirmationMode: undefined,
+      }),
+    );
+    expect(Object.keys(defaults)).not.toContain("apiMiddleware");
+    expect(Object.keys(defaults)).not.toContain("mcpAllowedOrigins");
+    expect(serializeGraphSnapshot(defaults)).toBe(serializeGraphSnapshot(makeSnapshot()));
+
+    const configured = normalizeGraphSnapshot(
+      makeSnapshot({
+        apiMiddleware: ["auth"],
+        apiRequireSameOrigin: false,
+        confirmationMode: "human",
+        mcpAllowedOrigins: ["https://a.example"],
+        webBotAuth,
+      }),
+    );
+    expect(configured).toMatchObject({
+      apiMiddleware: ["auth"],
+      apiRequireSameOrigin: false,
+      confirmationMode: "human",
+      mcpAllowedOrigins: ["https://a.example"],
+      webBotAuth,
+    });
+    expect(diffGraphSnapshots(configured, configured).identical).toBe(true);
+
+    const root = mkdtempSync(join(tmpdir(), "pracht-access-snapshot-"));
+    try {
+      writeGraphSnapshot(root, configured);
+      const reread = readGraphSnapshotFromDisk(root);
+      expect(reread && serializeGraphSnapshot(reread)).toBe(serializeGraphSnapshot(configured));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("serializes the access settings from the app config", () => {
+    expect(serializeAccessConfig({})).toEqual({});
+    expect(
+      serializeAccessConfig({
+        agents: {
+          confirmation: { mode: "human" },
+          mcp: { allowedOrigins: ["https://a.example"] },
+          webBotAuth: { keys: [{ x: "key-a" }] },
+        },
+        api: { middleware: ["auth"], requireSameOrigin: false },
+      }),
+    ).toEqual({
+      apiMiddleware: ["auth"],
+      apiRequireSameOrigin: false,
+      confirmationMode: "human",
+      mcpAllowedOrigins: ["https://a.example"],
+      webBotAuth: { directories: [], keys: ["key-a"], policy: "observe", requireComponents: [] },
+    });
+  });
+});
+
+describe("MCP tool scope diff", () => {
+  const scoped = makeCapability({ transports: ["mcp"], mcpScopes: ["notes:read", "notes:admin"] });
+
+  it("flags removing a per-tool scope, but not adding one", () => {
+    const loosened = diffGraphSnapshots(
+      makeSnapshot({ capabilities: [scoped] }),
+      makeSnapshot({ capabilities: [{ ...scoped, mcpScopes: ["notes:read"] }] }),
+    );
+    expect(loosened.capabilityChanges).toEqual([
+      {
+        kind: "mcp-scopes-removed",
+        capability: "notes.search",
+        severity: "warn",
+        detail: "MCP scopes removed: notes:admin",
+      },
+    ]);
+    expect(loosened.widensAgentSurface).toBe(true);
+    expect(formatPlanText(loosened, { base: "origin/main" })).toContain(
+      "! capability notes.search  MCP scopes removed: notes:admin",
+    );
+
+    const unscoped = makeCapability({ transports: ["mcp"] });
+    const tightened = diffGraphSnapshots(
+      makeSnapshot({ capabilities: [unscoped] }),
+      makeSnapshot({ capabilities: [scoped] }),
+    );
+    expect(tightened.capabilityChanges).toEqual([
+      expect.objectContaining({ kind: "mcp-scopes-added", severity: "info" }),
+    ]);
+    expect(tightened.widensAgentSurface).toBe(false);
+    expect(formatPlanText(tightened, { base: "origin/main" })).toContain(
+      "~ capability notes.search  MCP scopes added: notes:read, notes:admin",
+    );
+  });
+
+  it("leaves scopes to the exposure change when MCP exposure itself moves", () => {
+    const diff = diffGraphSnapshots(
+      makeSnapshot({ capabilities: [scoped] }),
+      makeSnapshot({ capabilities: [makeCapability({ transports: [] })] }),
+    );
+    expect(diff.capabilityChanges.map((change) => change.kind)).toEqual(["exposure-removed"]);
+  });
+});
+
+describe("agentPolicy against the app default", () => {
+  const requireDefault = { webBotAuth: { ...emptyWebBotAuth(), policy: "require" as const } };
+
+  function emptyWebBotAuth() {
+    return { directories: [], keys: [], policy: "observe" as const, requireComponents: [] };
+  }
+
+  it("flags an explicit observe on a capability that inherited a require default", () => {
+    const diff = diffGraphSnapshots(
+      makeSnapshot({ ...requireDefault, capabilities: [makeCapability({ agentPolicy: null })] }),
+      makeSnapshot({
+        ...requireDefault,
+        capabilities: [makeCapability({ agentPolicy: "observe" })],
+      }),
+    );
+    expect(diff.capabilityChanges[0]).toMatchObject({
+      kind: "policy-weakened",
+      severity: "warn",
+      detail: "agentPolicy (app default: require) → observe",
+    });
+    expect(diff.widensAgentSurface).toBe(true);
+  });
+
+  it("does not flag dropping an explicit require the app default still enforces", () => {
+    const diff = diffGraphSnapshots(
+      makeSnapshot({ ...requireDefault, capabilities: [makeCapability()] }),
+      makeSnapshot({ ...requireDefault, capabilities: [makeCapability({ agentPolicy: null })] }),
+    );
+    expect(diff.capabilityChanges[0]).toMatchObject({
+      kind: "policy-strengthened",
+      severity: "info",
+      detail: "agentPolicy require → (app default: require)",
+    });
+    expect(diff.widensAgentSurface).toBe(false);
   });
 });

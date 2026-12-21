@@ -172,7 +172,7 @@ export function createPrachtMcpServer({
     "plan",
     {
       description:
-        "Semantic app-graph diff against a base git ref: routes/API/capabilities/constraints added, removed, and changed, plus `widensAgentSurface` when a capability change widened the agent-reachable surface. Same payload as `pracht plan --json`. Set write=true to refresh the committed .pracht/app-graph.json snapshot instead.",
+        "Semantic app-graph diff against a base git ref: routes/API/capabilities/constraints added, removed, and changed, API middleware and agent trust config changes, plus `widensAgentSurface` when a change widened the agent-reachable surface or weakened a guard. Same payload as `pracht plan --json`. Set write=true to refresh the committed .pracht/app-graph.json snapshot instead.",
       inputSchema: {
         ...cwdInput,
         base: optional(string(), "Base git ref to diff against (defaults to origin/main)."),
