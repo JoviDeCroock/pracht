@@ -666,7 +666,7 @@ async function renderSpaDocument<TContext>(
       ScriptCaptureContext.Provider as FunctionComponent<Record<string, unknown>>,
       { value: spaScriptCapture },
       h(
-        PrachtRuntimeProvider as FunctionComponent<Record<string, unknown>>,
+        PrachtRuntimeProvider as unknown as FunctionComponent<Record<string, unknown>>,
         {
           data: null,
           params: match.params,
@@ -751,7 +751,7 @@ async function renderServerDocument<TContext>(
   );
 
   let tree = h(
-    PrachtRuntimeProvider as FunctionComponent<Record<string, unknown>>,
+    PrachtRuntimeProvider as unknown as FunctionComponent<Record<string, unknown>>,
     {
       data,
       params: match.params,

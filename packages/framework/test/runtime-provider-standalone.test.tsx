@@ -17,8 +17,8 @@ import {
 } from "../src/index.ts";
 
 const routes = [
-  { id: "project", path: "/projects/:slug" },
-  { id: "project-settings", path: "/projects/:slug/settings" },
+  { id: "projects-slug", path: "/projects/:slug" },
+  { id: "projects-slug-settings", path: "/projects/:slug/settings" },
 ] as const satisfies readonly HrefRouteDefinition[];
 
 // Same component as the `src/components/project-header.tsx` fence.
@@ -31,7 +31,7 @@ function ProjectHeader() {
     <header>
       <h1>{project.name}</h1>
       <p>Tab: {tab}</p>
-      <Link route="project-settings" params={{ slug }}>
+      <Link route="projects-slug-settings" params={{ slug }}>
         Settings
       </Link>
     </header>
@@ -56,7 +56,7 @@ describe("PrachtRuntimeProvider outside the pracht runtime", () => {
   it("supplies loader data, params, the URL, and Link's route table", () => {
     render(
       <PrachtRuntimeProvider
-        routeId="project"
+        routeId="projects-slug"
         url="/projects/pracht?tab=activity"
         data={{ project: { name: "Pracht" } }}
         params={{ slug: "pracht" }}
@@ -72,22 +72,56 @@ describe("PrachtRuntimeProvider outside the pracht runtime", () => {
     expect(scratch.querySelector("a")?.getAttribute("href")).toBe("/projects/pracht/settings");
   });
 
-  it("falls back to empty route state when rendered without it", () => {
-    let seen: { data: unknown; params: unknown; pathname: string } | undefined;
+  it("resolves each <Link route> against its own provider's route table", () => {
+    const outerRoutes = [{ id: "settings", path: "/projects/:slug/settings" }] as const;
+    const innerRoutes = [{ id: "settings", path: "/p/:slug/config" }] as const;
+
+    // Every provider also registers its table globally as it renders. The
+    // outer link renders after the inner provider has done so, so it only
+    // reads the outer table if links prefer their own provider's.
+    render(
+      <PrachtRuntimeProvider routeId="outer" url="/" data={undefined} routes={outerRoutes}>
+        <PrachtRuntimeProvider routeId="inner" url="/" data={undefined} routes={innerRoutes}>
+          <Link id="inner" route={"settings" as never} params={{ slug: "pracht" }} />
+        </PrachtRuntimeProvider>
+        <Link id="outer" route={"settings" as never} params={{ slug: "pracht" }} />
+      </PrachtRuntimeProvider>,
+      scratch,
+    );
+
+    expect(scratch.querySelector("#outer")?.getAttribute("href")).toBe("/projects/pracht/settings");
+    expect(scratch.querySelector("#inner")?.getAttribute("href")).toBe("/p/pracht/config");
+  });
+
+  it("falls back to empty route state and the browser URL when rendered without it", () => {
+    let seen: { data: unknown; params: unknown; pathname: string; search: string } | undefined;
 
     function Probe() {
-      seen = { data: useRouteData(), params: useParams(), pathname: useLocation().pathname };
+      const { pathname, search } = useLocation();
+      seen = { data: useRouteData(), params: useParams(), pathname, search };
       return null;
     }
 
-    render(<Probe />, scratch);
+    // JSDOM starts at `/`, which a hard-coded fallback would also return.
+    const initial = window.location.href;
+    window.history.replaceState(null, "", "/projects/pracht?tab=activity");
+    try {
+      render(<Probe />, scratch);
+    } finally {
+      window.history.replaceState(null, "", initial);
+    }
 
-    expect(seen).toEqual({ data: undefined, params: {}, pathname: window.location.pathname });
+    expect(seen).toEqual({
+      data: undefined,
+      params: {},
+      pathname: "/projects/pracht",
+      search: "?tab=activity",
+    });
   });
 
-  it("makes <Link route> throw when rendered without it", () => {
+  it("makes <Link route> throw when no route table is available", () => {
     expect(() =>
-      render(<Link route="project-settings" params={{ slug: "pracht" }} />, scratch),
+      render(<Link route="projects-slug-settings" params={{ slug: "pracht" }} />, scratch),
     ).toThrow("<Link route=...> must render inside a pracht route tree.");
   });
 });

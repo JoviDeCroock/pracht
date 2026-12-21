@@ -329,6 +329,7 @@ export type {
   Navigation,
   NavigationLocation,
   PrachtHydrationState,
+  PrachtRuntimeProviderProps,
   StartAppOptions,
 } from "./runtime-hooks.ts";
 export type { RouteStateResult } from "./runtime-client-fetch.ts";

@@ -46,6 +46,7 @@ import {
   RouteSearchContext,
   startApp,
   type PrachtHydrationState,
+  type PrachtRuntimeProviderProps,
   type StartAppOptions,
 } from "./runtime-context.ts";
 import {
@@ -83,7 +84,7 @@ import type {
 declare const __PRACHT_SERVER_ISLANDS__: boolean | undefined;
 
 export { PrachtRuntimeProvider, readHydrationState, startApp };
-export type { PrachtHydrationState, StartAppOptions };
+export type { PrachtHydrationState, PrachtRuntimeProviderProps, StartAppOptions };
 export type { Navigation, NavigationLocation } from "./navigation-state.ts";
 export type {
   Blocker,

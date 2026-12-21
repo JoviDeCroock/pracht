@@ -627,7 +627,7 @@ export async function handleServerIslandRequest<TContext>(
       renderOriginal(descriptor.component, props),
     );
     const content = h(
-      PrachtRuntimeProvider as FunctionComponent<Record<string, unknown>>,
+      PrachtRuntimeProvider as unknown as FunctionComponent<Record<string, unknown>>,
       {
         data: null,
         params: match.params,

@@ -2,4 +2,4 @@
 "@pracht/core": patch
 ---
 
-`PrachtRuntimeProvider` now has JSDoc describing its props and how to render it outside the app, for example in component tests.
+`PrachtRuntimeProvider` now documents its props and how to render it outside the app, such as in component tests, and exports its props type as `PrachtRuntimeProviderProps`.
