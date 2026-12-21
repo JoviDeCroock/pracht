@@ -2,7 +2,7 @@ import { dirname, extname, relative, resolve } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 
 import { formatBytes } from "./bundle-report.js";
-import { installCommand } from "./optional-dependency.js";
+import { installCommand } from "./package-manager.js";
 import { hasNamedMiddlewareExport, maskCommentsAndStrings } from "@pracht/capabilities/static";
 import { parseAst } from "vite";
 

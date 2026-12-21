@@ -41,7 +41,7 @@ import {
   routeIdFromPath,
   titleFromPath,
 } from "./generate-paths.js";
-import { installCommand } from "../optional-dependency.js";
+import { installCommand } from "../package-manager.js";
 import {
   buildApiRouteSource,
   buildCapabilityModuleSource,

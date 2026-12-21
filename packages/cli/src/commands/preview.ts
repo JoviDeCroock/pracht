@@ -9,7 +9,7 @@ import { readServerEntry } from "@pracht/core/adapter";
 import { requirePositiveInteger } from "../utils.js";
 import { readProjectConfig, type ProjectConfig } from "../project.js";
 import { findWranglerConfig } from "../wrangler-config.js";
-import { installCommand } from "../optional-dependency.js";
+import { installCommand } from "../package-manager.js";
 import { runBuild } from "./build.js";
 
 const SERVER_ENTRY = "dist/server/server.js";

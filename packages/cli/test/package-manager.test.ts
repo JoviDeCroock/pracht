@@ -4,7 +4,12 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { detectPackageManager, installCommand } from "../src/optional-dependency.ts";
+import {
+  detectPackageManager,
+  installCommand,
+  isWorkspaceMember,
+  parsePnpmWorkspacePackages,
+} from "../src/package-manager.ts";
 
 const dirs: string[] = [];
 
@@ -203,5 +208,224 @@ describe("installCommand", () => {
     expect(installCommand("wrangler", { dev: true, root: join(workspace, "apps/web") })).toBe(
       "yarn add -D wrangler",
     );
+  });
+});
+
+describe("parsePnpmWorkspacePackages", () => {
+  it.each([
+    ["a block list", "packages:\n  - apps/*\n  - docs\n", ["apps/*", "docs"]],
+    ["CRLF line endings", "packages:\r\n  - apps/*\r\n  - docs\r\n", ["apps/*", "docs"]],
+    ["a BOM", "\uFEFFpackages:\n  - apps/*\n", ["apps/*"]],
+    ["entries at the key's indentation", "packages:\n- apps/*\n- docs\n", ["apps/*", "docs"]],
+    [
+      "comments between and after entries",
+      "packages: # members\n  - apps/*  # apps\n# unindented\n\n  # indented\n  - docs\n",
+      ["apps/*", "docs"],
+    ],
+    [
+      "quoted entries",
+      "packages:\n  - 'my apps/*'\n  - \"docs\"\n  - 'it''s'\n  - '!apps/web'\n",
+      ["my apps/*", "docs", "it's", "!apps/web"],
+    ],
+    ["a flow list", "packages: [apps/*, 'b c', \"d\"]\n", ["apps/*", "b c", "d"]],
+    [
+      "a flow list across lines",
+      "packages: [\n  apps/*, # apps\n  docs,\n]\nonlyBuiltDependencies: [esbuild]\n",
+      ["apps/*", "docs"],
+    ],
+    ["an empty flow list", "packages: []\n", []],
+    ["a quoted key", "'packages':\n  - apps/*\n", ["apps/*"]],
+    ["a double-quoted key", '"packages": [apps/*]\n', ["apps/*"]],
+    [
+      "other keys around the list",
+      "catalog:\n  packages: x\npackages:\n  - apps/*\nonlyBuiltDependencies:\n  - esbuild\n",
+      ["apps/*"],
+    ],
+    ["no packages key", "onlyBuiltDependencies:\n  - esbuild\n", []],
+    ["an empty file", "", []],
+    ["a key with no value", "packages:\nallowBuilds: {}\n", []],
+  ])("reads %s", (_name, yaml, expected) => {
+    expect(parsePnpmWorkspacePackages(yaml)).toEqual(expected);
+  });
+
+  it.each([
+    ["an alias", "packages: *members\n"],
+    ["a tag", "packages: !!seq\n  - apps/*\n"],
+    ["a nested list", "packages:\n  - - apps/*\n"],
+    ["a mapping entry", "packages:\n  - name: apps/*\n"],
+    ["an empty entry", "packages:\n  -\n  - apps/*\n"],
+    ["a continued plain scalar", "packages:\n  - apps/*\n    web\n"],
+    ["an unclosed quote", "packages:\n  - 'apps/*\n"],
+    ["an unclosed flow list", "packages: [apps/*\n"],
+    ["a nested flow collection", "packages: [apps/*, [docs]]\n"],
+    ["text after a flow list", "packages: [apps/*] docs\n"],
+    ["a scalar value", "packages: apps/*\n"],
+  ])("cannot tell from %s", (_name, yaml) => {
+    expect(parsePnpmWorkspacePackages(yaml)).toBeUndefined();
+  });
+});
+
+describe("isWorkspaceMember", () => {
+  it.each([
+    [["apps/*"], "apps/web", true],
+    [["apps/*"], "apps", false],
+    [["apps/*"], "apps/web/nested", false],
+    [["./apps/*/"], "apps/web", true],
+    [["apps/**"], "apps", true],
+    [["apps/**"], "apps/web/nested", true],
+    [["apps/**"], "appsx", false],
+    [["**"], "anything/at/all", true],
+    [["**/web"], "apps/web", true],
+    [["apps/we?"], "apps/web", true],
+    [["apps/w*b"], "apps/web", true],
+    [["docs"], "docs", true],
+    [["docs"], "docs/inner", false],
+    [["apps.v2/*"], "appsxv2/web", false],
+    [["apps/*", "!apps/web"], "apps/web", false],
+    [["apps/*", "!apps/web"], "apps/api", true],
+    [["apps/**", "!apps/legacy/**"], "apps/legacy/one", false],
+    [["!apps/web", "apps/*"], "apps/web", false],
+    [["!apps/web"], "apps/api", false],
+    [["apps/{web,api}"], "apps/web", true],
+    [["apps/*", "!apps/{web,api}"], "apps/web", true],
+    [[], "apps/web", false],
+  ])("%j includes %s: %s", (patterns, path, expected) => {
+    expect(isWorkspaceMember(patterns, path)).toBe(expected);
+  });
+});
+
+describe("workspace detection", () => {
+  const PNPM_ROOT = { "package.json": "{}", "pnpm-lock.yaml": "" };
+
+  it.each([
+    ["a block list", "packages:\n  - apps/*\n"],
+    ["CRLF", "packages:\r\n  - apps/*\r\n"],
+    ["an unindented comment", "packages:\n  - docs\n# apps\n  - apps/*\n"],
+    ["a quoted entry", "packages:\n  - 'apps/*'\n"],
+    ["a flow list", "packages: [docs, apps/*]\n"],
+    ["a quoted key", "'packages':\n  - apps/*\n"],
+    ["an unreadable list", "packages: *members\n"],
+  ])("treats a member of %s as a member, and its root by the list", (name, yaml) => {
+    const workspace = project({
+      ...PNPM_ROOT,
+      "pnpm-workspace.yaml": yaml,
+      "apps/web/package.json": "{}",
+      "apps/web/package-lock.json": "{}",
+    });
+    const member = join(workspace, "apps/web");
+    expect(installCommand("wrangler", { dev: true, root: member, userAgent: "" })).toBe(
+      "pnpm add -D wrangler",
+    );
+    // An unreadable list says nothing about the root needing -w.
+    const rootFlag = name === "an unreadable list" ? "" : "-w ";
+    expect(installCommand("wrangler", { dev: true, root: workspace, userAgent: "" })).toBe(
+      `pnpm add ${rootFlag}-D wrangler`,
+    );
+  });
+
+  it.each([
+    [
+      "pnpm-workspace.yaml",
+      { "pnpm-lock.yaml": "", "pnpm-workspace.yaml": "packages:\n  - apps/*\n  - '!apps/web'\n" },
+      "pnpm",
+    ],
+    [
+      "package.json workspaces",
+      { "bun.lock": "", "package.json": JSON.stringify({ workspaces: ["apps/*", "!apps/web"] }) },
+      "bun",
+    ],
+  ])("leaves an app excluded by a negated glob in %s on its own", (_name, files, manager) => {
+    const workspace = project({
+      "package.json": "{}",
+      ...files,
+      "apps/web/package.json": "{}",
+      "apps/web/package-lock.json": "{}",
+      "apps/api/package.json": "{}",
+    });
+    expect(detectPackageManager({ root: join(workspace, "apps/web"), userAgent: "" })).toBe("npm");
+    expect(detectPackageManager({ root: join(workspace, "apps/api"), userAgent: "" })).toBe(
+      manager,
+    );
+  });
+
+  it("includes the directory a dir/** glob is rooted at", () => {
+    const workspace = project({
+      "package.json": JSON.stringify({ workspaces: ["docs/**"] }),
+      "bun.lock": "",
+      "docs/package.json": "{}",
+    });
+    expect(detectPackageManager({ root: join(workspace, "docs"), userAgent: "" })).toBe("bun");
+  });
+
+  it.each([
+    [
+      "a declared pnpm",
+      { "package.json": JSON.stringify({ packageManager: "pnpm@10.0.0", workspaces: ["apps/*"] }) },
+    ],
+    [
+      "a pnpm lockfile",
+      { "package.json": JSON.stringify({ workspaces: ["apps/*"] }), "pnpm-lock.yaml": "" },
+    ],
+  ])("reads membership from pnpm-workspace.yaml alone under %s", (_name, files) => {
+    const workspace = project({
+      ...files,
+      "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
+      "apps/web/package.json": "{}",
+      "apps/web/package-lock.json": "{}",
+      "packages/ui/package.json": "{}",
+    });
+    expect(detectPackageManager({ root: join(workspace, "apps/web"), userAgent: "" })).toBe("npm");
+    expect(detectPackageManager({ root: join(workspace, "packages/ui"), userAgent: "" })).toBe(
+      "pnpm",
+    );
+  });
+
+  it("reads membership from package.json workspaces alone under a declared Yarn", () => {
+    const workspace = project({
+      "package.json": JSON.stringify({ packageManager: "yarn@4.5.0", workspaces: ["apps/*"] }),
+      "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
+      "packages/ui/package.json": "{}",
+      "packages/ui/package-lock.json": "{}",
+    });
+    expect(detectPackageManager({ root: join(workspace, "packages/ui"), userAgent: "" })).toBe(
+      "npm",
+    );
+  });
+});
+
+describe("Yarn workspace root flag", () => {
+  const YARN_1_AGENT = "yarn/1.22.22 npm/? node/v22";
+  const YARN_4_AGENT = "yarn/4.5.0 npm/? node/v22";
+
+  it.each([
+    // [packageManager, user agent, lockfile, expected flag]
+    ["yarn@1.22.22", YARN_4_AGENT, YARN_BERRY_LOCK, "-W"],
+    ["yarn@4.5.0", YARN_1_AGENT, YARN_1_LOCK, ""],
+    [undefined, YARN_1_AGENT, YARN_BERRY_LOCK, "-W"],
+    [undefined, YARN_4_AGENT, YARN_1_LOCK, ""],
+    [undefined, "pnpm/9.0.0 npm/? node/v22", YARN_1_LOCK, "-W"],
+    [undefined, "", YARN_1_LOCK, "-W"],
+    [undefined, "", YARN_1_LOCK.replaceAll("\n", "\r\n"), "-W"],
+    [undefined, "", YARN_BERRY_LOCK, ""],
+    ["yarn", YARN_1_AGENT, "", "-W"],
+  ])(
+    "packageManager %s, agent %j, lockfile %j: %j",
+    (packageManager, userAgent, lockfile, flag) => {
+      const root = project({
+        "package.json": JSON.stringify({ packageManager, workspaces: ["apps/*"] }),
+        "yarn.lock": lockfile,
+      });
+      expect(installCommand("wrangler", { dev: true, root, userAgent })).toBe(
+        ["yarn add", flag, "-D wrangler"].filter(Boolean).join(" "),
+      );
+    },
+  );
+
+  it("reads the Yarn 1 header from the start of a large lockfile", () => {
+    const root = project({
+      "package.json": JSON.stringify({ workspaces: ["apps/*"] }),
+      "yarn.lock": YARN_1_LOCK + "\n".repeat(1_000_000) + YARN_BERRY_LOCK,
+    });
+    expect(installCommand("wrangler", { root, userAgent: "" })).toBe("yarn add -W wrangler");
   });
 });
