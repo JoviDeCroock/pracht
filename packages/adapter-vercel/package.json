@@ -1,6 +1,6 @@
 {
   "name": "@pracht/adapter-vercel",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Vercel Edge adapter for deploying Pracht apps with Build Output API support.",
   "keywords": [
     "pracht",

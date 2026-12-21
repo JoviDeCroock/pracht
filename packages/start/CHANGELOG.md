@@ -1,5 +1,13 @@
 # create-pracht
 
+## 0.9.3
+
+### Patch Changes
+
+- [#560](https://github.com/JoviDeCroock/pracht/pull/560) [`519393a`](https://github.com/JoviDeCroock/pracht/commit/519393ae5543c0ae5efeafc215475eacf45002d6) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - The bundled `audit-agent-surface` skill reads middleware chain, Web Bot Auth, and per-tool MCP scope changes from `pracht plan` instead of telling agents to diff the source for them.
+
+- [#562](https://github.com/JoviDeCroock/pracht/pull/562) [`f771a8a`](https://github.com/JoviDeCroock/pracht/commit/f771a8af6753b4e5391ee5af45560d212bb13d78) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - The `scaffold-tests` skill now tells agents that `PrachtRuntimeProvider` does not supply `useShellData()` or `useNavigate()`, so generated component tests stop asserting on them.
+
 ## 0.9.2
 
 ### Patch Changes
