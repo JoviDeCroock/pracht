@@ -1,6 +1,6 @@
 ---
 name: pracht-deploy
-version: 1.5.2
+version: 1.5.3
 description: |
   Configure a pracht adapter and deploy to Node (incl. Docker), Cloudflare
   Workers, Netlify, Vercel, or a static host: adapter install, platform
@@ -242,6 +242,8 @@ pracht build && npx vercel deploy --prebuilt          # preview (needs `vercel l
 ```
 
 - Webhook ISG: set `PRACHT_REVALIDATE_TOKEN` in the **build** environment.
+- `vercelLoader` from `@pracht/image` needs `vercelAdapter({ images: true })`;
+  without it Vercel answers `404` on `/_vercel/image` (details: `/add-images`).
 - Rename the Edge Function with `vercelAdapter({ functionName })` if an ISG
   route is called `/render`. A custom server entry must export the
   `nodeListener` from `createVercelNodeListener(handle)`.

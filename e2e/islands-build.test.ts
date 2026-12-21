@@ -63,6 +63,30 @@ test("islands build hydrates islands only and ships minimal JS", async ({ page }
         "export function Component() {\n" +
         '  return <Lead><div data-testid="hoisted-block">Block content</div></Lead>;\n}\n',
     );
+    // An island rendering <Image> through the shared module the image docs
+    // recommend. The islands bootstrap never runs src/routes.ts, so this
+    // module is what carries the loader into the island's browser bundle.
+    mkdirSync(resolve(exampleDir, "src/components"), { recursive: true });
+    writeFileSync(
+      resolve(exampleDir, "src/components/image.ts"),
+      "import { configureImage, vercelLoader } from '@pracht/image';\n" +
+        "configureImage({ loader: vercelLoader });\n" +
+        "export { Image } from '@pracht/image';\n",
+    );
+    writeFileSync(
+      resolve(exampleDir, "src/islands/ImageSwap.tsx"),
+      "import { useState } from 'preact/hooks';\n" +
+        "import { Image } from '../components/image.ts';\n" +
+        "export default function ImageSwap() {\n" +
+        "  const [src, setSrc] = useState('/first.jpg');\n" +
+        "  return <div><Image src={src} alt='' width={640} height={360} />" +
+        "<button data-testid=\"swap-image\" onClick={() => setSrc('/second.jpg')}>swap</button></div>;\n}\n",
+    );
+    writeFileSync(
+      resolve(exampleDir, "src/routes/island-image.tsx"),
+      "import ImageSwap from '../islands/ImageSwap.tsx';\n" +
+        "export function Component() {\n  return <ImageSwap />;\n}\n",
+    );
     const routesFile = resolve(exampleDir, "src/routes.ts");
     writeFileSync(
       routesFile,
@@ -70,6 +94,8 @@ test("islands build hydrates islands only and ships minimal JS", async ({ page }
         "      // Fully static page",
         '      route("/hoisted", () => import("./routes/hoisted.tsx"), {\n' +
           '        id: "hoisted",\n        render: "ssg",\n        hydration: "islands",\n      }),\n' +
+          '      route("/island-image", () => import("./routes/island-image.tsx"), {\n' +
+          '        id: "island-image",\n        render: "ssg",\n        hydration: "islands",\n      }),\n' +
           "      // Fully static page",
       ),
     );
@@ -274,6 +300,19 @@ test("islands build hydrates islands only and ships minimal JS", async ({ page }
       "true",
     );
     expect(consoleErrors.join("\n")).toContain("the HTML parser moved its children");
+
+    // An island that re-renders <Image> in the browser keeps the loader the
+    // shared image module configured, instead of falling back to the default
+    // /api/_pracht/image endpoint.
+    await page.goto(`${origin}/island-image`);
+    await page.waitForSelector('html[data-pracht-islands-hydrated="true"]');
+    const islandImage = page.locator('pracht-island[island="/src/islands/ImageSwap.tsx"] img');
+    await expect(islandImage).toHaveAttribute("src", /^\/_vercel\/image\?url=%2Ffirst\.jpg&/);
+    await page.getByTestId("swap-image").click();
+    await expect(islandImage).toHaveAttribute("src", /^\/_vercel\/image\?url=%2Fsecond\.jpg&/);
+    const swappedSrcset = (await islandImage.getAttribute("srcset")) ?? "";
+    expect(swappedSrcset).toContain("/_vercel/image?url=%2Fsecond.jpg&");
+    expect(swappedSrcset).not.toContain("/api/_pracht/image");
 
     // Full-hydration routes in the same app still load the regular client
     // runtime and hydrate the whole tree.

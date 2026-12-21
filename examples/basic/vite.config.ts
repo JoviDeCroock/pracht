@@ -8,7 +8,7 @@ type DeployTarget = "cloudflare" | "netlify" | "node" | "vercel";
 async function resolveAdapter(target: DeployTarget) {
   if (target === "vercel") {
     const { vercelAdapter } = await import("@pracht/adapter-vercel");
-    return vercelAdapter();
+    return vercelAdapter({ images: process.env.PRACHT_IMAGE_BACKEND === "vercel" });
   }
 
   if (target === "cloudflare") {

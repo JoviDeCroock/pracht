@@ -1503,6 +1503,19 @@ cache.
   paths are reported as `failed` (detected via the
   `x-vercel-cache` response header) until you rebuild with
   `PRACHT_REVALIDATE_TOKEN` set.
+- **Image Optimization**: `vercelAdapter({ images })` adds an `images` entry
+  to `config.json` (`resolveVercelImagesConfig` in
+  `adapter-vercel/src/images.ts`, loaded only by the build module), without
+  which Vercel answers `404` on `/_vercel/image`. `true` writes
+  `domains: []` and every width `<Image>` requests by default; an object is
+  copied through with `sizes` and `qualities` validated, sorted, and
+  deduplicated, and its list lengths and enum fields checked against
+  of Vercel's `images` schema. Unset, nothing is written, and
+  `finalizeVercelBuild` warns when an emitted `dist/server` or client
+  script contains `/_vercel/image?url=` (a heuristic: client scripts catch
+  browser-only islands). Set, it warns when prerendered HTML requests a
+  `w` or `q` the config does not allow; per-request pages are not checked
+  (see [IMAGES.md](./IMAGES.md)).
 - **Route budget**: Vercel rejects a deployment with more than 2,048 routes on
   Hobby and Pro plans. Each SSG page costs one rewrite route and each ISG page
   one prerender-function route; the `Accept: text/markdown`, non-canonical
@@ -1571,6 +1584,7 @@ When using `vercelAdapter()` in `vite.config.ts`, generated entries can import a
 vercelAdapter({
   createContextFrom: "/src/server/context.ts",
   functionName: "render",
+  images: true,
   regions: ["iad1"],
 });
 ```

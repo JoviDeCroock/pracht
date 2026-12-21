@@ -14,13 +14,14 @@ The adapter writes Vercel's Build Output API v3: SSG pages as static files, SSR 
 | `regions` | Vercel's default | Edge Function regions; `"all"` keeps it global while ISG functions use the project's default Serverless region |
 | `functionName` | `"render"` | Edge Function name; change it if an ISG route collides with it |
 | `createContextFrom` | none | Module exporting `createContext` (see [Context factory](/docs/adapters#context-factory)) |
+| `images` | off | `true` or an options object enables Vercel Image Optimization for `vercelLoader` (see [Images](/docs/images#vercel-image-optimization)) |
 
 ### Build output
 
 ```
 .vercel/
   output/
-    config.json    // routes, rewrites, headers
+    config.json    // routes, rewrites, headers, and images when enabled
     static/        // SSG pages, plus /assets/ files cached as immutable
     functions/
       render.func/ // Edge Function for SSR/API routes and webhook bridge

@@ -28,6 +28,7 @@ pracht build && vercel deploy --prebuilt
 - Edge Function runtime support
 - Native ISR through Node Serverless prerender functions
 - Static SSG rewrites with route-state bypasses for client navigation
+- Vercel Image Optimization for `vercelLoader` from `@pracht/image` with `vercelAdapter({ images: true })`
 
 ## Context factory
 

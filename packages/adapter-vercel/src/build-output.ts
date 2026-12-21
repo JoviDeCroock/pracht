@@ -18,6 +18,21 @@ import {
 } from "@pracht/core/server";
 import type { PrachtAdapterBuildContext } from "@pracht/core/adapter";
 
+import {
+  describeDisallowedVercelImageUrls,
+  findVercelLoaderUsage,
+  resolveVercelImagesConfig,
+  type VercelImagesOption,
+} from "./images.ts";
+
+export {
+  VERCEL_DEFAULT_IMAGE_SIZES,
+  type VercelImageLocalPattern,
+  type VercelImageRemotePattern,
+  type VercelImagesOption,
+  type VercelImagesOptions,
+} from "./images.ts";
+
 const ROUTE_STATE_REQUEST_HEADER = "x-pracht-route-state-request";
 
 /**
@@ -52,6 +67,8 @@ export interface VercelBuildOutputOptions {
   frameworkVersion: string;
   functionName?: string;
   headersManifest?: Record<string, Record<string, string>>;
+  /** Written to `config.json` as `images`, enabling `/_vercel/image`. */
+  images?: VercelImagesOption;
   isgManifest: Record<string, ISGManifestEntry>;
   /**
    * Markdown companions the build wrote, relative to dist/client
@@ -97,7 +114,7 @@ export function resolveVercelRuntimeRoutes(agents: PrachtAgentsConfig | undefine
  */
 export function finalizeVercelBuild(
   context: PrachtAdapterBuildContext,
-  options: { functionName?: string; regions?: VercelRegions },
+  options: { functionName?: string; images?: VercelImagesOption; regions?: VercelRegions },
 ): void {
   const { isgManifest, serverEntry } = context;
   // ISG routes deploy as Node serverless functions that re-export
@@ -116,6 +133,7 @@ export function finalizeVercelBuild(
     base: context.base,
     frameworkVersion: context.frameworkVersion,
     functionName: options.functionName,
+    images: options.images,
     isgManifest: { ...isgManifest },
     headersManifest: { ...context.headersManifest },
     markdownFiles: context.markdownFiles.map((file) => file.outputPath),
@@ -138,8 +156,32 @@ export function finalizeVercelBuild(
   });
 
   context.log(`\n  Vercel build output → ${outputPath}\n`);
+  warnAboutVercelImages(context, options.images);
   const routeBudget = describeVercelRouteBudget(routeCount);
   if (routeBudget) context.warn(`\n  Warning: ${routeBudget}\n`);
+}
+
+function warnAboutVercelImages(
+  context: PrachtAdapterBuildContext,
+  images: VercelImagesOption | undefined,
+): void {
+  const imagesConfig = resolveVercelImagesConfig(images);
+  if (!imagesConfig) {
+    const usage = findVercelLoaderUsage(context.root, [
+      join(context.root, "dist/server"),
+      context.clientDir,
+    ]);
+    if (usage) {
+      context.warn(
+        `\n  Warning: ${usage} contains a /_vercel/image?url= URL, so the app looks like it uses ` +
+          "vercelLoader (a heuristic). Vercel answers 404 on /_vercel/image without an images " +
+          "config; set vercelAdapter({ images: true }).\n",
+      );
+    }
+    return;
+  }
+  const disallowed = describeDisallowedVercelImageUrls(context.clientDir, imagesConfig);
+  if (disallowed) context.warn(`\n  Warning: ${disallowed}\n`);
 }
 
 export function writeVercelBuildOutput({
@@ -147,6 +189,7 @@ export function writeVercelBuildOutput({
   frameworkVersion,
   functionName,
   headersManifest = {},
+  images,
   isgManifest,
   markdownFiles = [],
   markdownRoutes = [],
@@ -160,6 +203,7 @@ export function writeVercelBuildOutput({
   pageRoutes = [],
 }: VercelBuildOutputOptions): { outputPath: string; routeCount: number } {
   const deployBase = resolveVercelDeployBase(base);
+  const imagesConfig = resolveVercelImagesConfig(images);
   const outputDir = join(root, ".vercel/output");
   const staticDir = join(outputDir, "static");
   const staticDeployDir = resolveVercelStaticDeployDir(staticDir, deployBase);
@@ -211,7 +255,11 @@ export function writeVercelBuildOutput({
       relative(staticDir, join(staticDeployDir, file)).split(sep).join("/"),
     ),
   });
-  writeFileSync(join(outputDir, "config.json"), `${JSON.stringify(config, null, 2)}\n`, "utf-8");
+  writeFileSync(
+    join(outputDir, "config.json"),
+    `${JSON.stringify(imagesConfig ? { ...config, images: imagesConfig } : config, null, 2)}\n`,
+    "utf-8",
+  );
 
   return { outputPath: ".vercel/output", routeCount: config.routes.length };
 }

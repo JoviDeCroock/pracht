@@ -1,6 +1,6 @@
 ---
 name: pre-deploy
-version: 1.6.2
+version: 1.6.5
 description: |
   Check a pracht build for production-only failures before deploying to Node,
   Cloudflare Workers, Netlify, Vercel, or a static host: missing env vars,
@@ -183,9 +183,21 @@ gated route must answer a redirect or `401`/`403`.
   fails the deploy).
 - Node ISG `.vc-config.json` files have no `regions` key, or an array of
   concrete region ids (`"all"` is valid only on the edge render function).
-- `@pracht/image/node` in server code, or `vercelLoader` anywhere, is an
-  `error` (the adapter writes no `images` config); use `passthroughLoader`
-  with `?pracht&pracht-static` imports.
+- `@pracht/image/node` in server code is an `error`; use `vercelLoader`.
+  With `vercelLoader`, `.vercel/output/config.json` must have an `images`
+  entry (`vercelAdapter({ images: true })`; the build warns when it is
+  missing). Compare `jq '.images | {sizes, qualities}'` against
+  `grep -rhoE '/_vercel/image\?url=[^"<> ]*' --include='*.html' dist/client | grep -oE '[wq]=[0-9]+' | sort -u`
+  (`dist/client` includes ISG fallback pages):
+  every `w=` must be in `sizes`, and, when `qualities` is set, every `q=`
+  plus `configureImage({ quality })` (default 75) and each per-image
+  `quality` prop must be in it, or those images answer `400`. SSR-only pages
+  are not in that output: check their `quality` props by hand. Remote
+  sources must match `domains` or `remotePatterns`.
+- Islands import `Image` from the module that calls `configureImage()` and
+  re-exports it, never from `@pracht/image` directly
+  (`grep -rn "Image.*from \"@pracht/image\"" src/islands`); otherwise their
+  images switch to `/api/_pracht/image` (a `404` on Vercel) on re-render.
 - Smoke test: probe a preview deployment URL the user supplies, or mark it
   `unverified`.
 

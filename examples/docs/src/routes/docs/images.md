@@ -201,16 +201,20 @@ Simultaneous requests for one image share a single encode. A cached result never
 
 ## Configure loaders
 
-A loader turns `{ src, width, quality }` into a URL. Configure one globally when your platform serves image variants:
+A loader turns `{ src, width, quality }` into a URL. Configure one globally in a module that also re-exports `Image`, and import `Image` from that module everywhere:
 
-```ts [src/routes.ts]
+```ts [src/components/image.ts]
 import { cloudflareLoader, configureImage } from "@pracht/image";
 
 configureImage({
   loader: cloudflareLoader,
   quality: 75,
 });
+
+export { Image } from "@pracht/image";
 ```
+
+Every bundle that renders an image then loads the configuration first, including island bundles, which never run `src/routes.ts`. An island that imports `Image` straight from `@pracht/image` falls back to `/api/_pracht/image` as soon as it re-renders in the browser.
 
 `configureImage()` also accepts `deviceSizes` and `imageSizes` to change the `srcset` breakpoints. Pass a `loader` prop to a single `<Image>` when one image needs different handling.
 
@@ -226,12 +230,14 @@ configureImage({
 
 Use `netlifyLoader` in deployments and the original images during `pracht dev`:
 
-```ts [src/routes.ts]
+```ts [src/components/image.ts]
 import { configureImage, netlifyLoader, passthroughLoader } from "@pracht/image";
 
 configureImage({
   loader: import.meta.env.DEV ? passthroughLoader : netlifyLoader,
 });
+
+export { Image } from "@pracht/image";
 ```
 
 Deployed images load from `/.netlify/images` with responsive widths and quality `75`. Netlify negotiates the format and caches the results, so no `sharp` endpoint is needed.
@@ -244,6 +250,47 @@ remote_images = ['https://images\.example\.com/.*']
 ```
 
 See [Netlify Image CDN](https://docs.netlify.com/build/image-cdn/overview/) for the remaining options.
+
+### Vercel Image Optimization
+
+Use `vercelLoader` in deployments, and enable the optimizer on the Vercel adapter:
+
+```ts [src/components/image.ts]
+import { configureImage, passthroughLoader, vercelLoader } from "@pracht/image";
+
+configureImage({
+  loader: import.meta.env.DEV ? passthroughLoader : vercelLoader,
+});
+
+export { Image } from "@pracht/image";
+```
+
+```ts [vite.config.ts]
+import { vercelAdapter } from "@pracht/adapter-vercel";
+
+pracht({ adapter: vercelAdapter({ images: true }) });
+```
+
+`pracht build` then writes an `images` entry to `.vercel/output/config.json`, and deployed images load from `/_vercel/image`. Without that entry Vercel answers `404`, and the build warns when its output looks like it uses `vercelLoader`.
+
+`images: true` allows:
+
+- the widths `<Image>` requests with its default breakpoints. If `configureImage()` sets `deviceSizes` or `imageSizes`, list both combined in `images.sizes`.
+- every quality. If you set `images.qualities`, include `configureImage({ quality })` (default `75`) and every per-image `quality`. The build warns when a prerendered page requests a width or quality the config leaves out.
+- local sources from the same deployment, except SVG. Give SVGs `loader={passthroughLoader}` so the browser fetches them directly.
+
+The loader passes `src` through unchanged, so under a sub-path `base` write local sources with the base included (`/docs/banner.jpg`). `?pracht` imports already include it.
+
+For remote sources or other settings, pass an object instead of `true`:
+
+```ts [vite.config.ts]
+vercelAdapter({
+  images: {
+    remotePatterns: [{ protocol: "https", hostname: "^images\\.example\\.com$" }],
+    formats: ["image/avif", "image/webp"],
+  },
+});
+```
 
 ## Remote images
 
@@ -271,7 +318,7 @@ Every redirect destination is checked against the same allowlist.
 | ------ | ----- |
 | Node | Set the same trusted origin on `nodeAdapter({ canonicalOrigin })` and `createImageHandler({ localOrigin })`, then use the default loader |
 | Cloudflare Workers | Use `cloudflareLoader`; `sharp` does not run in Workers |
-| Vercel | `vercelLoader` needs an `images` entry in `.vercel/output/config.json`, which the adapter does not write yet; use `passthroughLoader` with `?pracht` static variants |
+| Vercel | Use `vercelLoader` and set `vercelAdapter({ images: true })` |
 | Netlify | Use `netlifyLoader` and configure `images.remote_images` for remote sources |
 | Static hosting | Use `passthroughLoader` so images render without an optimization backend |
 
