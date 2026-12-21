@@ -1,5 +1,19 @@
 # @pracht/cli
 
+## 1.19.1
+
+### Patch Changes
+
+- [#557](https://github.com/JoviDeCroock/pracht/pull/557) [`b593168`](https://github.com/JoviDeCroock/pracht/commit/b59316840cf78a3b7107b1cdd4851aac2f7ce532) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - `pracht build --analyze` and route size budgets now measure chunk sizes correctly when the app deploys under a sub-path `base`, instead of reporting 0 bytes and passing every budget.
+
+- [#557](https://github.com/JoviDeCroock/pracht/pull/557) [`9ce96a5`](https://github.com/JoviDeCroock/pracht/commit/9ce96a5811b8af3bae1d2df9aa0557d7af0648ec) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - `pracht generate route --path "/docs/*" --static-paths` now keys the stub's param as `"*"`, so the example path prerenders instead of only `/docs`.
+
+- [#557](https://github.com/JoviDeCroock/pracht/pull/557) [`9ce96a5`](https://github.com/JoviDeCroock/pracht/commit/9ce96a5811b8af3bae1d2df9aa0557d7af0648ec) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - `pracht generate` no longer leaves a new module file behind when it cannot update the app manifest, so the command can be retried after fixing the manifest.
+
+- [#557](https://github.com/JoviDeCroock/pracht/pull/557) [`14aee27`](https://github.com/JoviDeCroock/pracht/commit/14aee274505f295818da03f57007e14bdba70594) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Stopping `pracht preview` with `kill <pid>` now also stops the server it started, instead of leaving it running on the port.
+
+- [#557](https://github.com/JoviDeCroock/pracht/pull/557) [`8ed5ddc`](https://github.com/JoviDeCroock/pracht/commit/8ed5ddc9ba8f3eeae92619a935a89cc74fa0c6f4) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - The bundled agent skills are rewritten to match current framework behaviour, fixing commands, code samples, and security guidance that agents previously followed into broken or unsafe output.
+
 ## 1.19.0
 
 ### Minor Changes

@@ -1,5 +1,11 @@
 # @pracht/session
 
+## 0.3.1
+
+### Patch Changes
+
+- [#557](https://github.com/JoviDeCroock/pracht/pull/557) [`af5d1df`](https://github.com/JoviDeCroock/pracht/commit/af5d1df5f358dec9daf20be96a23183d5bf9d569) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - Session middleware no longer appends its own `Set-Cookie` when the handler already set the session cookie, so a logout or login `regenerate()` through `storage.getSession(request)` sticks under `rolling: true`.
+
 ## 0.3.0
 
 ### Minor Changes

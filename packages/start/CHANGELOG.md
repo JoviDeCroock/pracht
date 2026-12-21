@@ -1,5 +1,13 @@
 # create-pracht
 
+## 0.9.2
+
+### Patch Changes
+
+- [#557](https://github.com/JoviDeCroock/pracht/pull/557) [`1373f95`](https://github.com/JoviDeCroock/pracht/commit/1373f9523d1c87acf1e83fbd8126ceae72aefd4a) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - New projects list `preact` and `preact-render-to-string` under `dependencies`, and the generated Dockerfile copies `pnpm-workspace.yaml`, so a pnpm Docker image installs with the starter's build-script allowlist and its Node server starts after the production prune.
+
+- [#557](https://github.com/JoviDeCroock/pracht/pull/557) [`8ed5ddc`](https://github.com/JoviDeCroock/pracht/commit/8ed5ddc9ba8f3eeae92619a935a89cc74fa0c6f4) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - The bundled agent skills are rewritten to match current framework behaviour, fixing commands, code samples, and security guidance that agents previously followed into broken or unsafe output.
+
 ## 0.9.1
 
 ### Patch Changes
