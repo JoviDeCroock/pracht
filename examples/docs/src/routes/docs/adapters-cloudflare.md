@@ -88,9 +88,11 @@ cloudflareAdapter({ workerEntry: "/src/worker.ts" });
 ```ts [src/worker.ts]
 import { createPrachtHandler } from "@pracht/adapter-cloudflare/worker";
 
+import { processJob, runCronSweep } from "./jobs.ts";
+
 export { Counter } from "./workers/counter.ts";
 
-const pracht = createPrachtHandler();
+const pracht = createPrachtHandler<Env>();
 
 export default {
   async fetch(request, env, ctx) {
@@ -109,10 +111,10 @@ export default {
   async queue(batch, env, ctx) {
     for (const message of batch.messages) await processJob(message, env);
   },
-};
+} satisfies ExportedHandler<Env>;
 ```
 
-`pracht.fetch()` serves everything the generated Worker does. The other handlers and named class exports such as Durable Objects deploy as written, and `pracht dev` runs the same module.
+`Env` comes from `wrangler types`. `pracht.fetch()` serves everything the generated Worker does. The other handlers and named class exports such as Durable Objects deploy as written, and `pracht dev` runs the same module.
 
 Pass `createPrachtHandler({ createContext })` to shape the `context` loaders and API routes receive; it defaults to `{ env, executionContext }`. The `workerExportsFrom`, `workerHandlersFrom`, and `createContextFrom` options cannot be combined with `workerEntry`.
 

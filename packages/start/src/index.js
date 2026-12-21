@@ -951,9 +951,6 @@ function createPackageJson({ adapter, projectName, tailwind, versions }) {
   const devDependencies = {
     "@pracht/cli": versions["@pracht/cli"],
     "@pracht/vite-plugin": versions["@pracht/vite-plugin"],
-    preact: "^11.0.1",
-    // At least @pracht/core's peer floor, or the first install warns.
-    "preact-render-to-string": "^6.7.0",
     tsrs: TSRS_VERSION,
     vite: "^8.0.0",
   };
@@ -999,9 +996,14 @@ function createPackageJson({ adapter, projectName, tailwind, versions }) {
       // instead.
       engines: { node: `>=${NODE_MINIMUM}` },
       scripts,
+      // The Node server bundle imports Preact from node_modules at runtime, so
+      // a production prune (`pnpm prune --prod` in the Dockerfile) must keep it.
       dependencies: {
         [adapter.packageName]: versions[adapter.packageName],
         "@pracht/core": versions["@pracht/core"],
+        preact: "^11.0.1",
+        // At least @pracht/core's peer floor, or the first install warns.
+        "preact-render-to-string": "^6.7.0",
       },
       devDependencies,
     },
@@ -1557,7 +1559,8 @@ function createDockerfile(packageManager) {
     pnpm: {
       build: "pnpm build",
       install: "pnpm install",
-      lockfile: "pnpm-lock.yaml*",
+      // pnpm-workspace.yaml carries the build-script allowlist pnpm 10 needs.
+      lockfile: "pnpm-lock.yaml* pnpm-workspace.yaml*",
       prune: "pnpm prune --prod",
       setup: "corepack enable pnpm",
     },

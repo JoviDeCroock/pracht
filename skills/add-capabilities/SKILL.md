@@ -1,6 +1,6 @@
 ---
 name: add-capabilities
-version: 1.3.1
+version: 1.4.6
 description: |
   Expose an app operation as a typed pracht capability served over HTTP, WebMCP,
   and remote MCP, with `agents` trust config, typed clients, and `pracht eval`
@@ -32,6 +32,8 @@ inferred as capabilities, and an app with none ships no dispatch surface.
 Not a pracht app? Use `createCapabilityHost()`; see
 <https://pracht.resynapse.dev/docs/standalone-capabilities>.
 
+MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `generate_*`, `doctor`, and `verify` tools to the CLI.
+
 ## Step 1: Decide the contract before writing code
 
 Settle these with `AskUserQuestion` when the request is vague:
@@ -41,16 +43,21 @@ Settle these with `AskUserQuestion` when the request is vague:
 - **Effect** — `read`, `write`, or `destructive`. This drives confirmation
   gating, client revalidation, and MCP annotations. Classify honestly.
 - **Exposure** — private (omit `expose`), `http`, `webmcp` (requires `http`),
-  `mcp` (`mcp: { scopes }` limits the tool to OAuth tokens with those scopes).
-- **Router** — manifest apps use a `defineApp({ capabilities })` key; pages apps
-  auto-discover `src/capabilities/`, where each module declares
-  `name: "notes.search"` (or takes its file stem) and the name must map back to
-  its file with dots as hyphens (`notes-search.ts`). Step 4 covers the rest.
-- **Authorization** — which named middleware runs, and whether the endpoint
-  requires a verified agent (`agentPolicy: "require"`).
+  `mcp` (`mcp: { scopes }` serves the tool only to OAuth tokens with those
+  scopes, so it needs `agents.mcp.auth`; on an open endpoint it is not served).
+  On the `static` adapter (adapter import in `vite.config.ts`) only private
+  capabilities build: the build rejects any `expose` and `agents.mcp`, so offer
+  `invokeCapability()` from build-time loaders or a serverful adapter.
+- **Router** — `pracht inspect routes --json` → `"mode"`. Manifest apps register
+  in `defineApp({ capabilities })`; pages apps auto-discover
+  `src/capabilities/`, where the module's `name: "notes.search"` (or its file
+  stem) must map back to the file with dots as hyphens (`notes-search.ts`).
+- **Authorization** — which named middleware runs (it must be registered:
+  manifest `defineApp({ middleware })`; pages only has `"pages"`, the root
+  `_middleware.ts`), and whether the endpoint requires a verified agent
+  (`agentPolicy: "require"`).
 
-Exposure matrix the runtime, `defineCapability()`, and `pracht verify` all
-enforce:
+Exposure matrix (enforced by the runtime, `defineCapability()`, and `verify`):
 
 | Effect | `http` | `webmcp` | `mcp` |
 | ------ | ------ | -------- | ----- |
@@ -59,28 +66,35 @@ enforce:
 
 ## Step 2: Install and scaffold
 
-`create-pracht` does not add the package, because an app without capabilities
-should not carry it:
+`create-pracht` does not add the package. Use the project's package manager
+(lockfile):
 
 ```bash
-npm install @pracht/capabilities
+pnpm add @pracht/capabilities
 pracht generate capability --name notes.search --effect read --expose http,webmcp \
   --description "Find notes whose title or body matches the query."
 ```
 
-The generator writes and registers `src/capabilities/notes-search.ts`.
-`--description` is required with `--expose`; the MCP `generate_capability` tool
-has the same contract.
+Pass `--expose` only with Step 1's transports; omit it for a private
+capability. The generator writes `src/capabilities/notes-search.ts` and, in a manifest
+app, adds the `capabilities` entry to `src/routes.ts` (pages apps: it writes the
+`name` field instead). Check `src/routes.ts` for an existing `"notes.search"`
+key first. `--description` is required with `--expose` (CLI and
+`generate_capability`).
 
-Dispatch answering `500 internal_error` while `pracht inspect capabilities`
-prints `unreadable` means the package is missing.
+If dispatch answers `500 internal_error` or `pracht inspect capabilities`
+cannot load the module, install `@pracht/capabilities` first, then read the
+module's own import or initialization error.
 
 ## Step 3: Write the capability
+
+Edit the generated file; keep its `name` field in pages apps.
 
 ```ts
 // src/capabilities/notes-search.ts
 import { defineCapability, type CapabilityRunArgs } from "@pracht/capabilities";
-import { searchNotes } from "../server/notes-store.ts";
+import type { PrachtRequestContext } from "@pracht/core";
+import { searchNotes } from "../server/notes.ts"; // the app's existing helper — never invent it
 
 interface SearchInput {
   query: string;
@@ -105,14 +119,14 @@ export default defineCapability({
     required: ["notes"],
   },
   effect: "read",
-  middleware: ["auth"],            // names from the app manifest
+  // middleware: ["auth"],         // registered middleware names only
   expose: { http: true, webmcp: true },
-  // webmcp: { untrustedContent: true } advertises untrustedContentHint for
-  // page tools whose results carry user-generated content.
+  // expose: { http: true, webmcp: { untrustedContent: true } } when results
+  // carry user-generated content.
   // agentPolicy: "require",       // verified Web Bot Auth agents only —
   //                               // never combine with webmcp: page-tool
   //                               // calls are unsigned and would always 401
-  async run({ input, context, request, signal }: CapabilityRunArgs<SearchInput>) {
+  async run({ input, context, request, signal }: CapabilityRunArgs<SearchInput, PrachtRequestContext>) {
     return { notes: searchNotes(input.query, input.limit) };
   },
 });
@@ -124,8 +138,7 @@ Schema rules that bite:
   `required`, `additionalProperties`, `items` (single schema), `enum`, `const`,
   `minimum`, `maximum`, `minLength`, `maxLength`, `default`, plus `title` and
   `description`. `oneOf`, `anyOf`, `allOf`, `$ref`, `pattern`, `format`, and
-  tuple `items` throw at definition time — a keyword the validator would ignore
-  could widen what an exposed capability accepts.
+  tuple `items` throw at definition time.
 - Inputs and outputs are JSON data only. `File`, `Blob`, `Date`, `Map`,
   `undefined`, and cycles are rejected — keep uploads in API routes.
 - `expose` and `effect` must be **inline literals**. `input` and `output` may be
@@ -133,34 +146,29 @@ Schema rules that bite:
   derives the supported JSON subset server-side and runs the validator. Async
   validation, defaults, and transforms work without adding it to WebMCP.
 - MCP exposure additionally requires both schemas rooted at `type: "object"`.
-- Annotate `run()` with `CapabilityRunArgs<Input>` so TypeScript still infers
-  the output; `defineCapability<Input>` alone leaves the output `unknown`.
+- Annotate `run()` with `CapabilityRunArgs<Input, PrachtRequestContext>` so
+  TypeScript infers the output and `context` carries the registered type
+  (`getDb(args)`, `context.tokenAuth`); `defineCapability<Input>` alone leaves
+  the output `unknown`.
 
-## Step 4: Register it, and configure `agents` only if needed
+## Step 4: Activate it, and configure `agents` only if needed
+
+The generator already registered the capability. Merge into the existing
+`defineApp({...})`, keeping its shells, routes, and `notFound`; uncomment only
+the `agents` keys Step 1 chose:
 
 ```ts
-// src/routes.ts
-import { defineApp, route } from "@pracht/core";
+// src/routes.ts — fragments to merge
+capabilities: { "notes.search": "./capabilities/notes-search.ts" }, // generated
+// agents: {
+//   webBotAuth: { policy: "observe", directories: ["https://signature-agent.cloudflare.com"] }, // verified agent identity
+//   confirmation: { ttlSeconds: 120 },                                    // destructive prepare/commit
+//   mcp: { serverInfo: { name: "notes", version: "1.0.0" } },             // remote MCP; needed by expose.mcp
+// },
 
-export const app = defineApp({
-  capabilities: {
-    "notes.search": () => import("./capabilities/notes-search.ts"),
-  },
-  agents: {
-    // Verified agent identity (public keys — safe in the manifest).
-    webBotAuth: { policy: "observe", directories: ["https://signature-agent.cloudflare.com"] },
-    // Destructive prepare/commit tuning.
-    confirmation: { ttlSeconds: 120 },
-    // Remote MCP endpoint; without this, `expose.mcp` serves nothing.
-    mcp: { serverInfo: { name: "notes", version: "1.0.0" }, instructions: "…" },
-  },
-  routes: [
-    route("/notes", "./routes/notes.tsx", {
-      // expose.webmcp makes it eligible; this makes it active on this page.
-      capabilities: ["notes.search"],
-    }),
-  ],
-});
+// On the existing route where an in-page agent should see the tool
+// (expose.webmcp makes it eligible; this activates it):
+route("/notes", "./routes/notes.tsx", { capabilities: ["notes.search"] }),
 ```
 
 Pages apps have no manifest: the same `capabilities` come from
@@ -190,16 +198,14 @@ fails closed even when `webBotAuth` is unconfigured.
 
 ### Authenticating the MCP endpoint (`agents.mcp.auth`)
 
-`agents: { mcp: {} }` alone serves an **open** endpoint — anyone who can reach
-the URL can call every `expose.mcp` tool, and authentication is whatever the
-capability's named middleware does with the forwarded `Authorization` header.
-That is fine for a public read surface and wrong for anything scoped to a user.
-
-Add `auth` and `/mcp` becomes an OAuth 2.0 protected resource: pracht publishes
-RFC 9728 metadata at `/.well-known/oauth-protected-resource`, answers
-unauthenticated calls with the `WWW-Authenticate` challenge MCP hosts follow,
-and calls your `verify` module. This is what makes a real host (Claude, a
-ChatGPT connector) able to connect at all.
+`agents: { mcp: {} }` alone serves an **open** endpoint: anyone who can reach it
+calls every unscoped `expose.mcp` tool, gated only by `api.middleware`, the
+capability's named middleware (both see the forwarded `Authorization` header),
+and Web Bot Auth policy. Use it for public
+read surfaces. With `auth`, `/mcp` becomes an OAuth 2.0 protected resource
+(RFC 9728 metadata at `/.well-known/oauth-protected-resource`, a
+`WWW-Authenticate` challenge, your `verify` module), which real MCP hosts need
+to connect.
 
 ```ts
 mcp: {
@@ -216,73 +222,50 @@ mcp: {
 
 Rules to hold the user to:
 
-- **`verify` is a module reference, never an inline function.** The manifest is
-  bundled into the client; a JWKS client in it would ship to every visitor.
-  Put the module in `src/server/` and default-export the verifier function. It
-  must live under `src/server/`, `src/middleware/`, or `src/capabilities/` —
-  those are the only directories the build globs into the module registry, and
-  a verifier anywhere else is never loadable, so every `/mcp` request 401s
-  forever. `pracht verify` errors on that, but do not create the file elsewhere.
-  If the same suffix exists in more than one registry directory, lookup rejects
-  it as ambiguous; use a root-relative reference such as
-  `() => import("/src/server/mcp-token.ts")`.
-- **Security option names are exact.** Unknown keys under `agents.mcp` and
-  `agents.mcp.auth` are rejected instead of ignored; do not work around the
-  error with casts. The MCP path must also differ from every explicit API route
-  path, or `pracht verify` rejects the graph and the runtime fails closed with
-  500 before the API handler can bypass MCP's gates.
-- **pracht is not an authorization server.** Do not offer to implement token
-  issuance, refresh, or dynamic client registration — those belong to the
-  user's identity provider. Write `verify` with their library (`jose` works on
-  Workers and Vercel Edge) and **bind `audience` to the `resource` value**, or a
-  token minted for another service on the same issuer is accepted.
-- **It fails closed.** `null`, a throw, or a malformed principal all give
-  `401 invalid_token`; a missing required scope gives `403 insufficient_scope`.
-  Challenges advertise `requiredScopes`. The verifier gets a request clone; reading
-  its body is safe.
-- **The principal is `context.tokenAuth`** — a frozen `{ subject, scopes?,
-  clientId?, claims? }`, alongside `context.agent`. Use it in named middleware
-  and `run()` for authorization; the framework only authenticates. Nested calls
-  retain the transport-verified principal. Capture it separately when audit
-  events must identify the account.
-- `resource` must be the endpoint's **real deployed URL**: absolute, free of
-  query/fragment and exactly matching the deployed MCP path, including the app
-  base (`https://app.example.com/app/mcp`). Use HTTPS outside loopback.
-  `resolveApp()` and `pracht verify` reject malformed values and scope strings;
-  mismatched authenticated request URLs redirect to the canonical resource.
-- The bare `/.well-known/oauth-protected-resource` path is reserved for
-  discovery and cannot be used as `mcp.path`. Production adapters route both
-  metadata forms ahead of copied static files.
-- `pracht plan` snapshots the OAuth policy separately from the endpoint path.
-  Removing `auth` or a required scope, or trusting another authorization server,
-  is a guard weakening even when `/mcp` itself did not move.
+- **`verify` is a module reference, never an inline function.** Default-export
+  the verifier from a file under `src/server/` — only `src/server/`,
+  `src/middleware/`, and `src/capabilities/` are loadable.
+- **pracht is not an authorization server.** Never implement token issuance,
+  refresh, or client registration; write `verify` with the identity provider's
+  library (`jose` works on Workers and Vercel Edge) and **bind `audience` to
+  `resource`**, or a token minted for another service on the issuer passes.
+- **Authorize on `context.tokenAuth`** (`{ subject, scopes?, clientId?,
+  claims? }`) in named middleware or `run()`; the framework only authenticates.
+- `resource` is the endpoint's **real deployed URL**: absolute, no
+  query/fragment, including the app base (`https://app.example.com/app/mcp`),
+  HTTPS outside loopback.
+- Removing `auth` or a required scope, or trusting another authorization
+  server, is a guard weakening; say so to the user.
 
 See <https://pracht.resynapse.dev/docs/mcp-tools#oauth-letting-a-real-host-connect> for the metadata document and the `verify` recipe.
 
 ## Step 5: Destructive capabilities
 
 `destructive` (delete, publish, pay, send, change access) may be exposed over
-`http` and `mcp`, never `webmcp`, and every dispatch is gated:
+`http` and `mcp`, never `webmcp`, and every HTTP and MCP dispatch is gated.
+`invokeCapability()` from server code is trusted composition and is **not**
+gated (except under an MCP tool), so the loader or API route calling it must
+authorize the user itself.
 
 1. Set `PRACHT_CONFIRMATION_SECRET` in the server environment (or call
    `setCapabilityConfirmationSecret()` from `@pracht/core/server`). Without it,
-   calls fail closed with `403 confirmation_unavailable` and `pracht verify`
-   fails — verify reads the environment, so the variable must be set even when
-   the app registers the secret programmatically.
+   calls fail closed with `403 confirmation_unavailable`. `.env` covers only
+   `pracht dev`: run `PRACHT_CONFIRMATION_SECRET=… pracht verify --json`, even
+   when the app registers the secret programmatically.
 2. A call without a token answers `409 confirmation_required` with a token
    bound to principal + capability + canonical input + expiry.
 3. The commit repeats the call with byte-identical input plus the confirmation
    header.
 
-Be honest about what this buys, and say so to the user
-(<https://pracht.resynapse.dev/docs/agent-trust>): stateless HMAC cannot prevent replay inside the TTL,
-the calling agent can hand the token back to itself, and without Web Bot Auth
-or `setCapabilityApprovalPrincipalResolver()` both phases run as `"anonymous"`.
+Tell the user the limits (<https://pracht.resynapse.dev/docs/agent-trust>):
+HMAC tokens replay within the TTL, the calling agent can confirm itself, and
+without Web Bot Auth, an `agents.mcp.auth` token (MCP only), or
+`setCapabilityApprovalPrincipalResolver()` both phases run as `"anonymous"`.
 Register a `CapabilityApprovalStore` for exactly-once commits, and
-`confirmation: { mode: "human" }` for a real human decision — that mode needs
-an end-user identity (a principal resolver, or `agents.mcp.auth` on remote MCP)
-or the build fails and the server refuses every request, and refuses destructive calls without a store;
-a Web Bot Auth key alone never counts.
+`confirmation: { mode: "human" }` for a real human decision. Human mode needs
+an end-user identity (a principal resolver, or `agents.mcp.auth` on remote MCP;
+a Web Bot Auth key never counts) or the build fails, and a store or destructive
+calls are refused.
 
 `createSqlApprovalStore({ execute })` from `@pracht/core/server` is the
 first-party durable store — one implementation for Postgres, Cloudflare D1, and
@@ -297,12 +280,11 @@ Off by default. To serve one:
 
 1. `agents: { mcp: { destructive: true } }` in `defineApp()`.
 2. Register an approval store from a server entry or a capability module, so it
-   exists before the graph is served — a token handed to the committing agent
-   must be consumable exactly once. The endpoint refuses to serve at all when
+   exists before the graph is served. The endpoint refuses to serve at all when
    the store, `PRACHT_CONFIRMATION_SECRET`, or (in human mode) any resolvable
    principal is missing; `pracht verify` warns when it cannot find the
    registration in the configured source directories.
-3. The flow is unchanged; only the channel differs. Prepare answers
+3. Prepare answers
    `isError: true` with the token in `_meta["io.pracht/error"]`, and the commit
    repeats `tools/call` with identical `arguments` plus
    `_meta["io.pracht/confirmation"]`.
@@ -339,85 +321,77 @@ Unresolvable in TS? Add `"@pracht/vite-plugin/virtual"` to tsconfig `types`.
   `useCapability()` dispatches on interaction, never during render.
 - After a successful non-`read` call the route's data revalidates
   automatically (`revalidate: false` opts out).
-- `capabilityFormFeedback(error)` groups field errors. For no-JS retries use
+- `capabilityFormFeedback(error)` (from `@pracht/capabilities`) groups field
+  errors. For no-JS retries use
   `form: { retain: ["title"], redirectTo: "/notes", onInvalid }`; retain no
   secrets or private data. See
   <https://pracht.resynapse.dev/docs/recipes/forms#capability-form-feedback>.
 - Capability modules are server-only: importing one from client code is a build
-  error, because nothing would strip `run()` and its database client out of the
-  browser bundle.
+  error.
 
 ## Step 7: Types, inspection, and proof
 
 ```bash
 pracht typegen                 # emits src/pracht-capabilities.d.ts
+pnpm typecheck
 pracht inspect capabilities --json
 pracht verify --json           # contract, exposure, and projection checks
-pracht eval --start "pracht preview"
 ```
 
-Once the declaration exists the compiler rejects unknown names, bad input,
-browser calls to private capabilities, destructive calls without
-`prepare`/`confirm`, and computed names (assert `as HttpCapabilityName`).
-Re-run `pracht typegen --check` in CI.
+The compiler then rejects unknown names, bad input, browser calls to private
+capabilities, and destructive calls without `prepare`/`confirm`. If
+`.pracht/app-graph.json` exists, `verify` reports it stale: review `pracht plan`
+with the user, then `pracht plan --write` and rerun `verify`.
 
-`pracht eval` runs JSON scenarios against the live app and exits 1 on a failed
-expectation. Steps can reference earlier results
-(`$steps[0].error.confirmationToken`); a scenario-level `signAs` block signs
-every step as a verified agent.
+Write one scenario per enabled transport — passing over HTTP does not prove an
+MCP host or the page can reach it. `evals/notes.eval.json`:
 
-A scenario targets HTTP by default; scenario-level `"transport": "mcp"` runs
-the same steps over the remote MCP endpoint (`initialize`, then one
-`tools/call` per step, names mapped `notes.search` → `notes_search`). Write one
-of each for any `expose.mcp` capability — passing over HTTP does not prove an
-MCP host can reach it.
-If `agents.mcp.auth` protects the endpoint, add scenario-level
-`"mcpHeaders": { "authorization": "Bearer …" }`; it applies to `initialize` and
-every later request, and step-level `headers.authorization` overrides it for
-one call. Inject test tokens in CI. Expectations are portable: `expect.status`
-is the capability dispatch status on both transports.
+```json
+{
+  "name": "notes search",
+  "steps": [
+    { "capability": "notes.search", "input": { "query": "roadmap" }, "expect": { "ok": true, "status": 200 } },
+    { "capability": "notes.search", "input": { "query": "" }, "expect": { "ok": false, "status": 400, "errorCode": "invalid_input" } }
+  ]
+}
+```
 
-Three MCP limits fail loudly: a step for a capability without `expose.mcp`, a
-step header other than `authorization` (the projection forwards nothing else),
-and a destructive step whose app has not enabled `agents.mcp.destructive` with
-an approval store. For an exposed destructive MCP tool, `confirm` completes the
-same prepare/commit round trip as HTTP, with the token in the call's
-`_meta["io.pracht/confirmation"]`.
+| Transport | Scenario additions |
+| --- | --- |
+| HTTP (default) | none; custom `expose.http.path` → add `"path"` beside `"capability"` |
+| Remote MCP | `"transport": "mcp"`; `"mcpPath"` if not `/mcp`; `"mcpHeaders": { "authorization": "Bearer …" }` under `agents.mcp.auth`. With `auth`, every other URL `308`s to `resource`: run against the origin `resource` names (`--url`, a non-production deploy, test tokens) |
+| WebMCP | `"transport": "webmcp"`, `"webmcpRoute": "/notes"`; `pnpm add -D playwright-core` and local Chrome 150+ (`--browser <path>`); WebMCP reports only `200` or `500`, so failure steps expect `"status": 500` |
+| Destructive (HTTP, MCP) | step 1 expects `409`/`confirmation_required`; step 2 repeats the input with `"confirm": "$steps[0].error.confirmationToken"`; human mode: step 2 expects `409`/`confirmation_pending` until approved |
+| `agentPolicy: "require"` | scenario-level `signAs: { agent, privateKeyJwk }` |
 
-`createCapabilityTestHost()` from `@pracht/core` covers the same pipeline in
-unit tests, without a server.
+Run only the new files against a build (with no file argument `pracht eval`
+runs every scenario in `evals/`). `--url` is an origin: under a base, put it
+in `"path"`, `"mcpPath"`, and `"webmcpRoute"`.
 
-WebMCP: names must fit the draft's 1–128 ASCII `[a-zA-Z0-9_.-]` grammar;
-Chrome advises 30 chars/name, 500/tool description, 150/parameter description,
-and 1.5K/result. `pracht verify` checks static limits; bound outputs yourself.
-Keep an HTTP or remote MCP projection for agents outside the browser. An
-effective `agentPolicy: "require"` always 401s unsigned page-tool calls.
+| Adapter | Command |
+| --- | --- |
+| Node, Cloudflare | `PORT=4399 pracht eval <files> --start "pracht preview" --url http://localhost:4399` (a free port, so a running dev server cannot answer instead) |
+| Netlify | `pracht eval <files> --start "pracht build && netlify dev" --url http://localhost:8888` |
+| Vercel | `pracht eval <files> --start "pracht build && vercel dev --listen 4399" --url http://localhost:4399` (a local dev runtime), or `--url <preview deployment>` |
 
-To audit what the whole agent surface exposes, run `/audit-agent-surface`.
+For private capabilities and unit tests, use `createCapabilityTestHost()` from
+`@pracht/core`: same pipeline, no server.
+
+WebMCP names must fit `[a-zA-Z0-9_.-]{1,128}`; Chrome advises 30 chars/name,
+500/tool description, 1.5K/result. `pracht verify` checks static limits; bound
+outputs yourself. Run `/audit-agent-surface` to review the whole surface.
 
 ## Rules
 
-1. Never expose a `destructive` capability over `webmcp`; expose it over `mcp`
-   only with `agents.mcp.destructive` and a durable approval store, and say so
-   to the user. Never reclassify a destructive operation as `write` to escape
-   the confirmation gate.
+1. Never reclassify a destructive operation as `write` to escape the
+   confirmation gate.
 2. Never widen a schema (drop `required`, open `additionalProperties`, raise a
-   `maximum`) without saying so — `pracht plan` reports it as a widening of the
-   agent-reachable surface for a reason.
-3. Keep `expose` and `effect` inline; reuse a Standard JSON Schema validator for
-   `input`/`output` when the app already has one.
-4. Treat `expose.webmcp` as eligibility, not activation. Add the capability to
-   only the manifest routes/groups or Pages `CAPABILITIES` exports where an
-   in-page agent should see it.
-5. Put authentication, authorization, and rate limiting in named middleware —
-   the framework ships no rate limiting, no write-idempotency helper, and no
-   result-size budget. Bound outputs with a `limit` input and a schema
-   `maximum`.
-6. Design `write` inputs to be safely repeatable; agents retry, and only
-   `destructive` calls are token-gated.
-7. Never register an app-wide approval endpoint or UI without your own
-   authorization — who may approve is an application decision.
-8. Re-run `pracht typegen` after changing a schema, name, exposure, or route activation, and
-   `pracht verify` before committing.
+   `maximum`) without telling the user; `pracht plan` reports it as a widening.
+3. Put authentication, authorization, and rate limiting in named middleware;
+   the framework ships none. Bound outputs with a `limit` input and a `maximum`.
+4. Make `write` inputs safely repeatable: agents retry, and only `destructive`
+   calls are token-gated.
+5. Never register an app-wide approval endpoint or UI without your own
+   authorization.
 
 $ARGUMENTS

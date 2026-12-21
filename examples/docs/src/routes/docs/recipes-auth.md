@@ -14,7 +14,7 @@ This recipe adds password login: an encrypted session cookie, a middleware gate 
 pnpm add @pracht/session
 ```
 
-Generate a secret into `.env`, and confirm `.env*` is gitignored:
+Generate a secret into `.env` (on Cloudflare, into `.dev.vars` if that file exists, because Wrangler then ignores `.env`), and confirm both are gitignored:
 
 ```bash
 echo "SESSION_SECRET=$(openssl rand -base64 32)" >> .env
@@ -170,9 +170,10 @@ export function safeRedirectPath(value: unknown, base: URL, fallback: string): s
   if (typeof value !== "string" || !value.startsWith("/")) return fallback;
   try {
     const target = new URL(value, base);
-    return target.origin === base.origin
-      ? `${target.pathname}${target.search}${target.hash}`
-      : fallback;
+    // `/.//evil.com` parses to the pathname `//evil.com`, which a browser
+    // follows as a protocol-relative URL to another origin.
+    if (target.origin !== base.origin || target.pathname.startsWith("//")) return fallback;
+    return `${target.pathname}${target.search}${target.hash}`;
   } catch {
     return fallback;
   }
@@ -373,14 +374,15 @@ import { createSessionStorage } from "@pracht/session";
 import { serverEnv } from "@pracht/core/env/server";
 
 export function sessions() {
+  const kv = serverEnv.SESSIONS as unknown as KVNamespace;
   return createSessionStorage<AppSession>({
     cookie: { name: "__Host-session", secrets: [serverEnv.SESSION_SECRET as string] },
     store: {
       async get(id) {
-        return await KV.get(`session:${id}`, "json");
+        return (await kv.get(`session:${id}`, "json")) as AppSession | null;
       },
       async set(id, data, expiresAt) {
-        await KV.put(`session:${id}`, JSON.stringify(data), {
+        await kv.put(`session:${id}`, JSON.stringify(data), {
           // Cloudflare KV takes an absolute expiration in seconds, at least 60
           // seconds out, and then reaps the record without a cron job. The
           // sealed cookie still ends the session at `expiresAt`.
@@ -388,14 +390,14 @@ export function sessions() {
         });
       },
       async delete(id) {
-        await KV.delete(`session:${id}`);
+        await kv.delete(`session:${id}`);
       },
     },
   });
 }
 ```
 
-`KV` is a Workers binding, so build the storage inside the request (see [Full-stack Cloudflare](/docs/recipes/fullstack-cloudflare)). Any backend with `get`, `set(id, data, expiresAt)`, and `delete` works: D1, Durable Objects, Redis, Postgres. `createMemorySessionStore()` is for tests and single-process dev servers.
+`SESSIONS` is a Workers KV binding that `serverEnv` resolves for the current request, so call `sessions()` inside the request, never at module scope (see [Full-stack Cloudflare](/docs/recipes/fullstack-cloudflare)). Any backend with `get`, `set(id, data, expiresAt)`, and `delete` works: D1, Durable Objects, Redis, Postgres. `createMemorySessionStore()` is for tests and single-process dev servers.
 
 ## Session expiry
 

@@ -1,9 +1,10 @@
 ---
 name: add-auth
-version: 2.1.1
+version: 2.3.3
 description: |
-  Wire `@pracht/session` auth into a pracht app: encrypted cookie sessions, gate
-  middleware, login/logout/signup routes, and protected route groups.
+  Wire email/password auth into a pracht app with `@pracht/session`: encrypted
+  cookie or store-backed sessions, gate middleware, login/logout/signup API
+  routes and pages, for manifest and pages-router apps.
   Use for "add auth", "set up login", "add sessions", "protect routes", "I need
   users".
 allowed-tools:
@@ -18,88 +19,117 @@ allowed-tools:
 
 # Pracht Add Auth
 
-Stamps out the auth pattern documented in
-<https://pracht.resynapse.dev/docs/recipes/auth>, on top of `@pracht/session`.
-The user replaces `verifyCredentials()` with a real DB lookup.
-
-Never hand-roll the session cookie. `@pracht/session` already handles
-encryption, expiry inside the payload, secret rotation, the `Secure`/`HttpOnly`
-attributes, and the 4 KB size ceiling — every one of which the hand-rolled
-version got wrong.
+Stamps out password auth on top of `@pracht/session`
+(<https://pracht.resynapse.dev/docs/recipes/auth>). Never hand-roll the session
+cookie. Every file below is new; for a file that already exists (`src/routes.ts`,
+`src/env.d.ts`, `.env`, a users table), read it, merge, and show the diff.
 
 MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `generate_*`, `doctor`, and `verify` tools to the CLI.
 
+## Step 0: Detect the project
+
+| Check | How | Effect |
+| --- | --- | --- |
+| Router | `pracht inspect routes --json` → `"mode"` | `manifest` or `pages`: Steps 3, 5, 7 branch on it |
+| Adapter | adapter import in `vite.config.ts` | `static`: **stop** — sessions need a server. Cloudflare: store variant uses KV |
+| Package manager | lockfile (`pnpm-lock.yaml`, `package-lock.json`, `yarn.lock`, `bun.lock`) | substitute it for `pnpm` below |
+| Users table | `src/db/schema.ts` + `getDb(args)` in `src/db/client.ts` | none → run `/add-db` first |
+| Existing context type | `src/env.d.ts` `interface Register { context: … }` | intersect in Step 2, never replace |
+
 ## Step 1: Confirm the scope
 
-Use `AskUserQuestion` for:
+Ask with `AskUserQuestion`:
 
-1. **Flavor** — session cookie + email/password (default), magic link, or OAuth
-   (out of scope: keep `@pracht/session` for the session half and use
-   `arctic`/`openid-client`/the provider SDK for the protocol half).
-2. **Where credentials live** — an existing DB, or none yet? If none, run
-   `/add-db` first.
-3. **Where sessions live** — in the cookie (default, no infrastructure, 4 KB
-   ceiling, no server-side logout) or in a store (KV/D1/Redis/Postgres).
-4. **Cookie posture** — `SameSite=Lax` (default, recommended), `Strict`, or
-   `None` + token. See `/audit-csrf`.
+| Question | Options → what you generate |
+| --- | --- |
+| Session backing | **Cookie** (default: data sealed in the cookie, 4 KB cap, logout clears only this browser) · **Store** (cookie holds an id; Step 2 store block) |
+| Idle timeout | **Absolute** (default: `maxAge` from the last write) · **Idle** (`rolling: true`: a `Set-Cookie` per response, a store write per request) |
+| `SameSite` | **`Lax`** (default) · **`Strict`** (`cookie: { sameSite: "Strict" }`; links from other sites arrive logged out) |
 
-## Step 2: Install and define the storage
+Magic links, OAuth/OIDC, 2FA, password reset, email verification, login rate
+limiting, and roles are out of scope: say so instead of generating a weak
+version. For OAuth, keep this skill's session half and use `arctic` or
+`openid-client` for the protocol.
+
+## Step 2: Install, secret, storage, context type
 
 ```bash
 pnpm add @pracht/session
+f=.env; [ -f .dev.vars ] && f=.dev.vars   # Wrangler skips .env when .dev.vars exists
+grep -qs '^SESSION_SECRET=' "$f" || printf '\nSESSION_SECRET=%s\n' "$(openssl rand -base64 32)" >> "$f"
 ```
+
+Add `SESSION_SECRET=` (no value) to `.env.example` and
+confirm `.env*` (except `.env.example`) and `.dev.vars` are gitignored.
+Production: set it in the platform environment (Cloudflare: `wrangler secret
+put SESSION_SECRET`). To rotate, prepend the new secret and drop the old one
+after `maxAge` has passed.
 
 `src/server/session.ts`:
 
 ```ts
+import type { ApiRouteHandler } from "@pracht/core";
 import { serverEnv } from "@pracht/core/env/server";
-import { createSessionStorage, type SessionRequestContext, type SessionStorage } from "@pracht/session";
+import {
+  createSessionStorage, requireSession, sessionMiddleware, type SessionRequestContext, type SessionStorage,
+} from "@pracht/session";
 
 export interface AppSession extends Record<string, unknown> {
   userId: string;
   email: string;
   name: string;
-  notice: string;
+  notice: string; // flash message
 }
 
 export type SessionContext = SessionRequestContext<AppSession>;
 
 let storage: SessionStorage<AppSession> | undefined;
 
-// Built lazily, NOT at module scope. On Cloudflare Workers env bindings only
-// exist per request, so reading `serverEnv` while the module evaluates throws
-// and bricks the worker at import time.
+// Built lazily: on Cloudflare Workers, env bindings exist only per request.
 export function sessions(): SessionStorage<AppSession> {
   storage ??= createSessionStorage<AppSession>({
     cookie: {
-      // Newest first: the first secret seals, all of them open.
-      secrets: [serverEnv.SESSION_SECRET as string],
-      // `__Host-` is browser-enforced (Secure, Path=/, host-only) and is
-      // validated at construction. Prefer it unless the cookie must be shared
-      // across subdomains.
-      name: "__Host-session",
+      secrets: [serverEnv.SESSION_SECRET as string], // newest first
+      name: import.meta.env.DEV ? "session" : "__Host-session",
       maxAge: 60 * 60 * 24 * 7,
     },
+    // rolling: true, // Step 1 "Idle"
   });
   return storage;
 }
+
+// API routes (Step 5): loads `context.session`; `gate` answers `401` without `userId`.
+// Keeps a `defineApi` handler's schemas and types.
+export const withSession = <H extends ApiRouteHandler>(handler: H, gate = false): H =>
+  Object.assign((args: Parameters<H>[0]) =>
+    (gate ? requireSession(sessions()) : sessionMiddleware(sessions()))(args, async () => handler(args)), handler);
 ```
 
-Defaults you do not have to configure: `HttpOnly`, `SameSite=Lax`, `Path=/`,
-AES-256-GCM with an HKDF-derived key, expiry sealed into the payload, and a
-throw instead of an oversized cookie. `Secure` is on for every request except
-plain http from localhost — it fails closed, because a TLS-terminating proxy
-makes a production request look like http.
+Drop `__Host-` in production only to share the cookie across subdomains.
 
-Expiry is absolute from the *last write*, and the middleware commits only when
-the session changed. Add `rolling: true` to `createSessionStorage()` if the
-app wants `maxAge` as an idle timeout instead; the cost is a `Set-Cookie` per
-response and, with a store, a write per request.
+**Store variant** — add `store` to the options. Cloudflare KV (binding
+`SESSIONS` in `wrangler.jsonc`, then `wrangler types`):
 
-For a store, pass `store: { get, set, delete }` — three methods over KV, D1,
-Redis, or Postgres. `createMemorySessionStore()` is for tests only.
+```ts
+const kv = () => serverEnv.SESSIONS as unknown as KVNamespace; // module scope
 
-Type `context.session` once, in `src/env.d.ts`:
+store: {
+  get: (id) => kv().get<Record<string, unknown>>(`session:${id}`, "json"),
+  async set(id, data, expiresAt) { // expiresAt: Date.now()-style ms
+    await kv().put(`session:${id}`, JSON.stringify(data), {
+      expiration: Math.max(Math.floor(expiresAt / 1000), Math.ceil(Date.now() / 1000) + 60),
+    });
+  },
+  delete: (id) => kv().delete(`session:${id}`),
+},
+```
+
+Redis/Postgres/D1 implement the same `get(id)`, `set(id, data, expiresAt)`,
+`delete(id)`; a store without native TTL must drop records past `expiresAt` in
+`get`.
+
+`src/env.d.ts` — type `context.session` once. When the file already declares
+`context` (the Cloudflare starter does), change that line instead of adding one:
 
 ```ts
 import type { SessionRequestContext } from "@pracht/session";
@@ -108,20 +138,21 @@ import type { AppSession } from "./server/session.ts";
 declare module "@pracht/core" {
   interface Register {
     context: SessionRequestContext<AppSession>;
+    // Cloudflare: context: { env: Env; executionContext: ExecutionContext } & SessionRequestContext<AppSession>;
+    // If Register already declares `env`, add `SESSION_SECRET: string` to it.
   }
 }
 ```
 
 ## Step 3: Middleware
 
-Two factories, and the difference is the whole point:
+`requireSession(storage)` loads the session onto `context.session` **and
+gates**: a page request without `userId` redirects to
+`/login?redirect=<path>`, an API request gets `401`. `sessionMiddleware(storage)`
+only loads it. Both commit the session after `next()` when it changed, so a
+handler under them mutates `context.session` and never commits itself.
 
-- `sessionMiddleware(storage)` — loads `context.session`, never blocks
-  (an **Augmenter**, in `/audit-auth` terms).
-- `requireSession(storage)` — loads **and gates**: pages redirect to
-  `loginPath`, API routes get `401` (a **Gate**).
-
-`src/middleware/auth.ts`:
+**Manifest** — `src/middleware/auth.ts`:
 
 ```ts
 import type { MiddlewareFn } from "@pracht/core";
@@ -137,107 +168,171 @@ export const middleware: MiddlewareFn = (args, next) => {
 };
 ```
 
-Generate `src/middleware/session.ts` the same way with `sessionMiddleware` when
-public routes or the API also need to read a session.
-
-Both commit after `next()`, so a loader downstream can `context.session.set(…)`
-and the cookie still lands on that loader's response. **Never** write user info
-onto `args.request.headers` — the client controls those, and the incoming
-`Request` is immutable on Cloudflare Workers.
-
-## Step 4: Password hashing
+**Pages** — one `src/pages/_middleware.ts` runs on every page route (not API
+routes), so it skips public pages by route path:
 
 ```ts
-// src/server/users.ts
-import { hashPassword, verifyPassword } from "@pracht/session";
+import type { MiddlewareFn } from "@pracht/core";
+import { requireSession } from "@pracht/session";
 
-export async function verifyCredentials(email: string, password: string) {
-  const row = await db.users.findByEmail(email.trim().toLowerCase());
-  if (!row) return null;
-  return (await verifyPassword(password, row.passwordHash)) ? row : null;
+import { sessions } from "../server/session.ts";
+
+// Route paths of every public page, including every prerendered (ssg/isg) one.
+const PUBLIC = new Set(["/", "/login", "/signup"]);
+let gate: MiddlewareFn | undefined;
+
+export const middleware: MiddlewareFn = (args, next) => {
+  if (PUBLIC.has(args.route.path)) return next();
+  gate ??= requireSession(sessions(), { loginPath: "/login" });
+  return gate(args, next);
+};
+```
+
+## Step 4: Users and password hashing
+
+Add to the `users` table from `/add-db` (or the existing one), then
+`db:generate` and migrate. A `NOT NULL` column without a default fails on a
+table that has rows: if it has real users, stop and ask (add the columns
+nullable and plan enrollment); never assign a shared password.
+
+```ts
+name: text("name").notNull(),
+passwordHash: text("password_hash").notNull(),
+```
+
+`src/server/users.ts` (on MySQL replace `.onConflictDoNothing().returning()`
+with a pre-check plus re-select):
+
+```ts
+import type { LoaderArgs } from "@pracht/core";
+import { hashPassword, verifyPassword } from "@pracht/session";
+import { eq } from "drizzle-orm";
+
+import { getDb } from "../db/client.ts";
+import { users } from "../db/schema.ts";
+
+export interface User { id: string; email: string; name: string }
+type Args = Pick<LoaderArgs, "context">;
+
+const normalize = (email: string) => email.trim().toLowerCase();
+const toUser = (row: typeof users.$inferSelect): User =>
+  ({ id: String(row.id), email: row.email, name: row.name });
+
+export async function verifyCredentials(args: Args, email: string, password: string): Promise<User | null> {
+  const [row] = await getDb(args).select().from(users).where(eq(users.email, normalize(email))).limit(1);
+  if (!row || !(await verifyPassword(password, row.passwordHash))) return null;
+  return toUser(row);
+}
+
+/** `null` when the email is taken. */
+export async function createUser(args: Args, email: string, name: string, password: string): Promise<User | null> {
+  const passwordHash = await hashPassword(password);
+  const [row] = await getDb(args).insert(users)
+    .values({ email: normalize(email), name, passwordHash })
+    .onConflictDoNothing()
+    .returning();
+  return row ? toUser(row) : null;
 }
 ```
 
-`hashPassword()` is PBKDF2-HMAC-SHA256 — the only password KDF WebCrypto
-exposes, so it runs on every adapter. The stored string records its own
-parameters, so the iteration count can be raised later without invalidating
-existing hashes. Never store a plain `SHA-256(password)`. On Cloudflare
-Workers, measure a login against the plan's CPU limit.
+On Cloudflare, if login exceeds the plan's CPU limit, pass a lower
+`hashPassword(password, { iterations })`.
 
 ## Step 5: Auth API routes
 
-`src/server/redirects.ts` — the one gate for every request-derived redirect
-target. Never use a `startsWith("/") && !startsWith("//")` prefix check: URL
-parsing turns `\` into `/`, so `/\evil.com` passes it and lands off-origin.
+`src/server/redirects.ts` gates every request-derived redirect target:
 
 ```ts
 export function safeRedirectPath(value: unknown, base: URL, fallback: string): string {
   if (typeof value !== "string" || !value.startsWith("/")) return fallback;
   try {
     const target = new URL(value, base);
-    return target.origin === base.origin
-      ? `${target.pathname}${target.search}${target.hash}`
-      : fallback;
+    // `/.//evil.com` parses to the pathname `//evil.com`: protocol-relative, off-origin.
+    if (target.origin !== base.origin || target.pathname.startsWith("//")) return fallback;
+    return `${target.pathname}${target.search}${target.hash}`;
   } catch {
     return fallback;
   }
 }
 ```
 
+Each handler is wrapped in Step 2's `withSession`, which loads
+`context.session` in both router modes. Never call a second `getSession(request)`. Gate any other API route
+with `withSession(handler, true)`.
+
 `src/api/auth/login.ts`:
 
 ```ts
-import { redirect, type ApiRouteArgs } from "@pracht/core";
+import { redirect } from "@pracht/core";
 
 import { safeRedirectPath } from "../../server/redirects.ts";
-import { sessions } from "../../server/session.ts";
+import { withSession } from "../../server/session.ts";
 import { verifyCredentials } from "../../server/users.ts";
 
-export async function POST({ request, url }: ApiRouteArgs) {
+export const POST = withSession(async ({ request, url, context }) => {
   const form = await request.formData();
-  const email = String(form.get("email") ?? "");
-  const password = String(form.get("password") ?? "");
-
-  // The redirect field is user input — gate it, or this is an open redirect.
   const target = safeRedirectPath(form.get("redirect"), url, "/dashboard");
-
-  const user = await verifyCredentials(email, password);
+  const user = await verifyCredentials({ context }, String(form.get("email") ?? ""), String(form.get("password") ?? ""));
   if (!user) {
-    // `<Form>` only acts on 3xx (it follows `location`); a 401 JSON body is
-    // silently ignored and the user sees nothing happen.
+    // <Form> acts only on 3xx; a 401 body leaves the page looking unchanged.
     return redirect(`/login?error=1&redirect=${encodeURIComponent(target)}`, { request });
   }
 
-  const storage = sessions();
-  const session = await storage.getSession(request);
-  // Session fixation: rotate the id on every privilege change, before writing
-  // the user. Without it, an attacker who planted a session cookie in the
-  // victim's browser still holds a pointer to the session that just became
-  // authenticated. Required with a store; harmless and future-proof without.
-  await session.regenerate();
+  const session = context.session;
+  await session.regenerate(); // rotate the id before writing the user (session fixation)
   session.set("userId", user.id);
   session.set("email", user.email);
   session.set("name", user.name);
   session.flash("notice", `Welcome back, ${user.name}.`);
-
-  // `commit` appends Set-Cookie; it never replaces one already on the response.
-  return storage.commit(session, redirect(target, { request }));
-}
+  return redirect(target, { request });
+});
 ```
 
-`src/api/auth/logout.ts` — `POST` returning
-`storage.destroy(session, redirect("/", { request }))`. Never a `GET`.
+`src/api/auth/signup.ts`:
 
-`src/api/auth/signup.ts` — same shape as login: validate (`email` present,
-`password.length >= 8`), redirect to `/signup?error=1` on failure, otherwise
-`hashPassword()`, insert the user, and issue the session.
+```ts
+import { redirect } from "@pracht/core";
 
-## Step 6: Login and signup pages
+import { withSession } from "../../server/session.ts";
+import { createUser } from "../../server/users.ts";
 
-`src/routes/login.tsx`:
+export const POST = withSession(async ({ request, context }) => {
+  const form = await request.formData();
+  const email = String(form.get("email") ?? "");
+  const name = String(form.get("name") ?? "").trim();
+  const password = String(form.get("password") ?? "");
+  if (!email.includes("@") || !name || password.length < 8) {
+    return redirect("/signup?error=invalid", { request });
+  }
+  const user = await createUser({ context }, email, name, password);
+  if (!user) return redirect("/signup?error=taken", { request });
+
+  const session = context.session;
+  await session.regenerate();
+  session.set("userId", user.id);
+  session.set("email", user.email);
+  session.set("name", user.name);
+  return redirect("/dashboard", { request });
+});
+```
+
+`src/api/auth/logout.ts` — `POST` only (a `GET` logout is a one-click CSRF):
+
+```ts
+import { redirect } from "@pracht/core";
+
+import { sessions, withSession } from "../../server/session.ts";
+
+export const POST = withSession(({ request, context }) =>
+  sessions().destroy(context.session, redirect("/", { request })));
+```
+
+## Step 6: Pages
+
+`src/routes/login.tsx` (pages: `src/pages/login.tsx`, same content):
 
 ```tsx
-import { Form, type LoaderArgs, type RouteComponentProps } from "@pracht/core";
+import { Form, withBase, type LoaderArgs, type RouteComponentProps } from "@pracht/core";
 
 import { safeRedirectPath } from "../server/redirects.ts";
 
@@ -254,10 +349,10 @@ export function head() {
 
 export function Component({ data }: RouteComponentProps<typeof loader>) {
   return (
-    <section class="login">
+    <section>
       <h1>Log in</h1>
       {data.error && <p role="alert">Invalid email or password.</p>}
-      <Form method="post" action="/api/auth/login">
+      <Form method="post" action={withBase("/api/auth/login")}>
         <input type="hidden" name="redirect" value={data.redirect} />
         <label>Email <input type="email" name="email" required /></label>
         <label>Password <input type="password" name="password" required /></label>
@@ -268,66 +363,80 @@ export function Component({ data }: RouteComponentProps<typeof loader>) {
 }
 ```
 
-Generate `signup.tsx` analogously, posting to `/api/auth/signup`.
+`signup.tsx`: same shape, posting `email`, `name`, `password` to
+`withBase("/api/auth/signup")`, showing "invalid input" for `?error=invalid` and "email
+already registered" for `?error=taken`.
 
-Protected loaders read the session, never a header:
+`dashboard.tsx` (create it unless the user names an existing protected route;
+substitute that path for `/dashboard` everywhere):
 
-```ts
-export async function loader({ context }: LoaderArgs<SessionContext>) {
-  return { user: context.session.get("name") ?? "", notice: context.session.get("notice") ?? null };
+```tsx
+import { Form, withBase, type LoaderArgs, type RouteComponentProps } from "@pracht/core";
+
+export async function loader({ context }: LoaderArgs) {
+  // get() on a flashed key consumes it.
+  return { name: context.session.get("name") ?? "", notice: context.session.get("notice") ?? null };
+}
+
+export function Component({ data }: RouteComponentProps<typeof loader>) {
+  return (
+    <main>
+      {data.notice && <p role="status">{data.notice}</p>}
+      <h1>{data.name}</h1>
+      <Form method="post" action={withBase("/api/auth/logout")}><button type="submit">Log out</button></Form>
+    </main>
+  );
 }
 ```
 
-`get()` on a flashed key is the read that consumes it.
+## Step 7: Wire routes
 
-## Step 7: Wire the manifest
-
-Public routes in one group, protected routes in a group carrying the gate:
+**Manifest** — add `group` to the `@pracht/core` import and merge into the
+existing `defineApp({...})`, keeping its shells, middleware, and routes. Use
+shell names from its `shells` (the starter has only `public`):
 
 ```ts
-export const app = defineApp({
-  shells: { public: "./shells/public.tsx", app: "./shells/app.tsx" },
-  middleware: { auth: "./middleware/auth.ts", session: "./middleware/session.ts" },
-  api: { middleware: ["session"] },
-  routes: [
-    group({ shell: "public" }, [
-      route("/", "./routes/home.tsx", { render: "ssg" }),
-      route("/login", "./routes/login.tsx", { render: "ssr" }),
-      route("/signup", "./routes/signup.tsx", { render: "ssr" }),
-    ]),
-    group({ shell: "app", middleware: ["auth"] }, [
-      route("/dashboard", "./routes/dashboard.tsx", { render: "ssr" }),
-    ]),
-  ],
-});
+middleware: { auth: "./middleware/auth.ts" },
+routes: [
+  group({ shell: "public" }, [
+    route("/login", "./routes/login.tsx", { render: "ssr" }),
+    route("/signup", "./routes/signup.tsx", { render: "ssr" }),
+  ]),
+  group({ shell: "public", middleware: ["auth"] }, [
+    route("/dashboard", "./routes/dashboard.tsx", { render: "ssr" }),
+  ]),
+],
 ```
 
-Anything that reads the session must be `render: "ssr"` — its output is
-per-visitor. If the project already has a `defineApp({...})`, merge into it and
-preserve the existing shells, middleware, and routes.
+**Pages** — nothing to register. Add `export const RENDER_MODE = "ssr";` to
+login, signup, and every protected page.
 
-## Step 8: Env
+Anything that reads the session must render `ssr`.
 
-Add `SESSION_SECRET=<generate with: openssl rand -base64 32>` to
-`.env.example`, and confirm `.env*` is gitignored. Secrets shorter than 16
-characters are rejected. To rotate, put the new secret first and keep the old
-one until every cookie sealed with it has expired (`maxAge`, one week by
-default).
+## Step 8: Verify
 
-## Step 9: Verify
+```bash
+pracht typegen
+pnpm typecheck
+pracht verify --json
+```
 
-- `pracht typegen` (step 7 added routes); `pracht typegen --check` in CI.
-- In `pracht dev`: `/dashboard` redirects to `/login?redirect=%2Fdashboard`; a
-  successful login lands on `/dashboard`; a failed one lands back on
-  `/login?error=1` with the message rendered; logout posts to
-  `/api/auth/logout` and clears the cookie.
-- `pnpm test`, `pnpm e2e`, and `pracht verify --json` all pass.
-- Run `/audit-auth` and `/audit-csrf` to confirm the resulting posture.
+If `verify` reports a stale `.pracht/app-graph.json`, review `pracht plan`, then
+`pracht plan --write`. Start `pracht dev` in the background, wait until it
+answers, check with `curl` (`-c/-b jar` keeps cookies; dev cookie name is
+`session`), and stop it afterwards:
 
-## Out of scope
+| Request | Expect |
+| --- | --- |
+| `curl -si localhost:3000/dashboard` | `302`, `location: /login?redirect=%2Fdashboard` |
+| `curl -si -c jar -X POST -d 'email=<new>@example.test&name=A&password=hunter22' localhost:3000/api/auth/signup -H 'origin: http://localhost:3000'` (a fresh email per run) | `303` to `/dashboard`, one `set-cookie: session=` |
+| `curl -si -b jar localhost:3000/dashboard` | `200`, body contains the name |
+| `curl -si -b jar -c jar -X POST localhost:3000/api/auth/logout -H 'origin: http://localhost:3000'` | `303` to `/`, exactly one `set-cookie: session=;` with `Max-Age=0` |
+| `curl -si -b jar localhost:3000/dashboard` | `302` to `/login` again |
+| the signup `curl` with the URL `/api/auth/login`, then `curl -si -b jar -c jar localhost:3000/dashboard` twice | `303` to `/dashboard`, then `200` with "Welcome back", then `200` without it |
+| wrong password to `/api/auth/login` | `303` to `/login?error=1&redirect=…` |
 
-OAuth/OIDC protocol handling, 2FA, password reset, email verification, rate
-limiting on the login endpoint, and authorization (roles/permissions). Say so
-rather than generating a weak version.
+Use the port `pracht dev` prints. Run `pnpm test` / `pnpm e2e` only if
+`package.json` defines them. Finish with `/audit-auth` and `/audit-csrf`.
 
 $ARGUMENTS

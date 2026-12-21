@@ -25,7 +25,7 @@ collide with other skill packs installed in the same app.
 | ------------------ | ------------------------------------------------------------ |
 | `/pracht-scaffold` | Generate routes, shells, middleware, API handlers, or capabilities. |
 | `/pracht-debug`    | Investigate route matching, loader, rendering, or HMR bugs.  |
-| `/pracht-deploy`   | Configure an adapter and deploy to Node, Cloudflare, Vercel, or a static host. |
+| `/pracht-deploy`   | Configure an adapter and deploy to Node, Cloudflare, Netlify, Vercel, or a static host. |
 | `/migrate-nextjs`  | Convert a Next.js app (App or Pages Router) to pracht.       |
 | `/upgrade-pracht`  | Upgrade `@pracht/*` packages safely, mapping breaking changes. |
 
@@ -84,7 +84,9 @@ collide with other skill packs installed in the same app.
 - The same capabilities are available as native MCP tools via `pracht dev-mcp`
   (inspect, doctor, verify, and generate) — see [The Authoring MCP Server](https://pracht.resynapse.dev/docs/coding-agents#the-authoring-mcp-server).
   Prefer the MCP tools when the client has the server registered; every skill
-  carries a one-line `MCP:` reminder near its first CLI invocation.
+  carries a one-line `MCP:` reminder near its first CLI invocation. `pracht`
+  runs through the project's package manager (`pnpm exec pracht`,
+  `npx pracht`), and installs use the lockfile's package manager.
 - State prerequisites: `pracht inspect` needs a vite config that registers the
   pracht plugin; `inspect build`, the analyze report, the headers manifest,
   and the env-safety report all need a prior `pracht build`. The canonical

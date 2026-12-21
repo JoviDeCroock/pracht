@@ -1,6 +1,6 @@
 ---
 name: add-observability
-version: 1.1.3
+version: 1.2.5
 description: |
   Wire Sentry or OpenTelemetry into pracht loaders, middleware, and API routes,
   report Web Vitals, and record every capability call with an audit sink.
@@ -18,179 +18,243 @@ allowed-tools:
 
 # Pracht Add Observability
 
-Four layers, each opt-in:
-
-1. **Server error tracking** — capture loader/middleware/API exceptions.
-2. **Request tracing** — span per request with child spans per loader/db call.
-3. **Web Vitals (LCP/CLS/INP/FCP/TTFB)** — client-side, posted to a beacon
-   endpoint.
-4. **Agent traffic** — one structured audit event per capability dispatch.
-   Only relevant when the app registers capabilities; skip it otherwise.
+pracht already prints one line plus stack to the server console for every
+unexpected throw. If the user only wants
+"errors in my logs", say they already have it; this skill adds delivery to a
+backend. Not covered: a streamed render that fails after its first flush
+(it never reaches middleware; console only).
 
 MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `generate_*`, `doctor`, and `verify` tools to the CLI.
 
-## Step 1: Pick the stack
+## Step 1: Detect
 
-Use `AskUserQuestion`:
+| Check | How | Decides |
+| --- | --- | --- |
+| Adapter | adapter call in `vite.config.ts` | SDK row in Step 3 |
+| Router | `pracht inspect routes --json` → `mode` (`manifest` or `pages`) | Step 4 wiring |
+| Package manager | lockfile | install command (examples use `pnpm`) |
+| Already wired | `grep -rn "@sentry/\|@opentelemetry/\|useWebVitals\|addCapabilityAuditListener" src package.json $(ls *.mjs 2>/dev/null)` | Edit existing files; never add a second init or sink |
+| Capabilities | `pracht inspect agents --json` → `agents.capabilities` | Skip Step 7 when empty |
 
-- **Sentry** — easiest end-to-end (errors + traces + Web Vitals).
-- **OpenTelemetry + your backend** (Honeycomb, Grafana, Datadog, Jaeger).
-- **Custom beacon** — minimal `fetch('/api/telemetry')` setup, no SaaS.
+Static adapter: only Step 6 applies, posting to an external
+collector URL.
 
-The skill below shows Sentry and OTel patterns. Custom beacon is mentioned
-but trivial.
+## Step 2: Pick the stack
 
-## Step 2: Server error tracking
+`AskUserQuestion`: **Sentry**, **OpenTelemetry** (any OTLP backend), or
+**Custom** (no SaaS: the logging middleware from
+https://pracht.resynapse.dev/docs/recipes/logging plus the Step 6 beacon).
 
-pracht already prints one line per 5xx to the server console — phase, route id,
-source file, request path, message, and the stack — so the app is not silent
-before any of this is wired. What that default does not give you is a request
-id, a duration, the successful requests, or delivery to a sink off the box.
-Say so when the user only wants "errors in my logs": they may already have it.
+## Step 3: Initialize the SDK where the runtime starts
 
-### Sentry path (Node adapter)
+| Adapter | Sentry | OpenTelemetry |
+| --- | --- | --- |
+| Node | `@sentry/node`, preload `instrument.mjs` | `@opentelemetry/sdk-node`, preload `otel.mjs` |
+| Cloudflare | `@sentry/cloudflare` in a `workerEntry` | Not covered: offer Custom |
+| Netlify (Node functions) | `@sentry/node`, init inside middleware, flush with `waitUntil` | Not covered: offer Custom |
+| Vercel (SSR/API run in an Edge Function) | Not covered: offer Custom | Not covered: offer Custom |
 
-The pattern below uses `@sentry/node` and works on the **Node adapter only**
-— see the caveat box below for Cloudflare and Vercel Edge before installing
-anything.
+**Node + Sentry.** Init runs before the server loads, in a preload outside
+`src/`:
 
-```bash
-pnpm add @sentry/node    # Node adapter only
-```
-
-Create `src/server/observability.ts`:
-
-```ts
-import { serverEnv } from "@pracht/core/env/server";
+```js
+// instrument.mjs
 import * as Sentry from "@sentry/node";
 
-let initialized = false;
-export function initObservability() {
-  if (initialized) return;
-  initialized = true;
-  // serverEnv is read INSIDE this function, not at module scope — module-level
-  // env reads break on runtimes where env arrives per request (https://pracht.resynapse.dev/docs/env).
-  Sentry.init({
-    dsn: serverEnv.SENTRY_DSN,
-    tracesSampleRate: Number(serverEnv.SENTRY_TRACES_SAMPLE_RATE ?? 0.1),
-    environment: serverEnv.NODE_ENV,
-  });
+Sentry.init({
+  dsn: process.env.SENTRY_DSN,
+  environment: process.env.NODE_ENV,
+  tracesSampleRate: Number(process.env.SENTRY_TRACES_SAMPLE_RATE ?? 0.1),
+  sendDefaultPii: false,
+  debug: process.env.SENTRY_DEBUG === "1",
+  beforeSend: scrub,
+  beforeBreadcrumb: (crumb) => (crumb.data ? { ...crumb, data: scrubRecord(crumb.data) } : crumb),
+});
+
+const SECRET = /^(authorization|cookie|set-cookie|x-api-key|proxy-authorization)$/i;
+function scrubRecord(record) {
+  return Object.fromEntries(Object.entries(record).filter(([key]) => !SECRET.test(key)));
+}
+function scrub(event) {
+  if (event.request?.headers) event.request.headers = scrubRecord(event.request.headers);
+  if (event.request) delete event.request.cookies;
+  return event;
 }
 ```
 
-Add a global middleware that calls `initObservability()` once (from inside
-the handler, never at module scope) and wraps the downstream call:
+Add the flag to the existing `start` script, keeping its entry:
+`"start": "node --import ./instrument.mjs dist/server/server.js"`. A
+`Dockerfile` needs the same: copy `instrument.mjs` into the runtime stage and
+add `"--import", "./instrument.mjs"` to its `CMD`.
+`pracht dev` skips the preload; the DSN comes from the host environment.
+
+**Node + OpenTelemetry.** Install `@opentelemetry/api @opentelemetry/sdk-node
+@opentelemetry/exporter-trace-otlp-http`, then:
+
+```js
+// otel.mjs
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
+import { NodeSDK } from "@opentelemetry/sdk-node";
+
+// Endpoint and auth headers come from OTEL_EXPORTER_OTLP_ENDPOINT / _HEADERS.
+new NodeSDK({
+  serviceName: process.env.OTEL_SERVICE_NAME ?? "pracht-app",
+  traceExporter: new OTLPTraceExporter(),
+}).start();
+```
+
+`start` and the `Dockerfile` get `--import ./otel.mjs` the same way; `OTEL_*`
+variables come from the host environment.
+
+**Cloudflare + Sentry.** `@sentry/cloudflare` must own the Worker's fetch
+handler, which pracht exposes through `workerEntry`:
+
+```ts
+// src/worker.ts
+import { createPrachtHandler } from "@pracht/adapter-cloudflare/worker";
+import * as Sentry from "@sentry/cloudflare";
+import "./server/audit.ts"; // only if Step 7 applies
+import { beforeBreadcrumb, scrub } from "./server/scrub.ts";
+
+const pracht = createPrachtHandler();
+
+export default Sentry.withSentry(
+  (env: Env) => ({ dsn: env.SENTRY_DSN, tracesSampleRate: 0.1, sendDefaultPii: false, beforeSend: scrub, beforeBreadcrumb }),
+  { fetch: (request, env, ctx) => pracht.fetch(request, env, ctx) } satisfies ExportedHandler<Env>,
+);
+```
+
+- `vite.config.ts`: `cloudflareAdapter({ workerEntry: "/src/worker.ts" })`.
+  `workerEntry` cannot be combined with `createContextFrom`,
+  `workerExportsFrom`, or `workerHandlersFrom`: move an existing
+  `createContext` into `createPrachtHandler({ createContext })` and existing
+  exports/handlers into this module. If a `workerEntry` already exists, wrap its
+  default export instead of creating a second one.
+- `wrangler.jsonc`: add `"nodejs_als"` (or `"nodejs_compat"`) to
+  `compatibility_flags`; put `SENTRY_DSN` in `.dev.vars` if it exists, else `.env` (creating
+  `.dev.vars` hides `.env`, including `/add-auth`'s secret), and
+  `wrangler secret put SENTRY_DSN` for deploys.
+
+**Netlify + Sentry.** Initialize lazily from the middleware (Step 4):
+
+```ts
+// src/server/sentry.ts
+import { serverEnv } from "@pracht/core/env/server";
+import * as Sentry from "@sentry/node";
+import { beforeBreadcrumb, scrub } from "./scrub.ts";
+
+let initialized = false;
+export function initSentry() {
+  if (initialized) return;
+  initialized = true;
+  Sentry.init({ dsn: serverEnv.SENTRY_DSN, tracesSampleRate: 0.1, sendDefaultPii: false, beforeSend: scrub, beforeBreadcrumb });
+}
+```
+
+Cloudflare and Netlify: port the Node scrub helpers and breadcrumb arrow to
+`src/server/scrub.ts` (typed with the SDK's `ErrorEvent`, `Breadcrumb`) as
+`scrub` and `beforeBreadcrumb`, which both inits import.
+
+## Step 4: Error-capturing middleware
+
+Thrown redirects (`Response`) and `PrachtHttpError` below 500 (`notFound()`)
+are outcomes, not errors.
 
 ```ts
 // src/middleware/observability.ts
-import type { MiddlewareFn } from "@pracht/core";
-import * as Sentry from "@sentry/node";
-import { initObservability } from "../server/observability";
+import { PrachtHttpError, type MiddlewareFn } from "@pracht/core";
+import * as Sentry from "@sentry/node"; // "@sentry/cloudflare" on Cloudflare
 
-export const middleware: MiddlewareFn = async ({ request, route }, next) => {
-  initObservability();
-  return Sentry.startSpan(
-    {
-      name: `${request.method} ${route.path}`,
-      op: "http.server",
-    },
-    () => next(),
-  );
-};
+const isFailure = (error: unknown) =>
+  !(error instanceof Response) && !(error instanceof PrachtHttpError && error.status < 500);
+
+export const middleware: MiddlewareFn = async ({ request, route }, next) =>
+  // Netlify: call initSentry() first and add
+  //   finally { waitUntil(Sentry.flush(2000)); }  (destructure waitUntil)
+  Sentry.startSpan({ name: `${request.method} ${route.path}`, op: "http.server" }, async (span) => {
+    try {
+      const response = await next();
+      span.setAttribute("http.response.status_code", response.status);
+      return response;
+    } catch (error) {
+      if (isFailure(error)) Sentry.captureException(error);
+      throw error;
+    }
+  });
 ```
 
-> **Cloudflare / Vercel Edge caveat — be honest here.** `@sentry/cloudflare`
-> requires wrapping the worker's fetch handler with `withSentry()`, but
-> pracht's Cloudflare adapter owns that handler — there is no user hook to
-> wrap it today, so the middleware-init pattern above **cannot work** with
-> `@sentry/cloudflare`, and `@sentry/node` does not run on Workers at all.
-> Do not scaffold a pattern that can't work. Options on Cloudflare:
-> 1. Plain fetch-based event forwarding: catch errors in a wrap-around
->    middleware and `fetch` them to Sentry's store/envelope endpoint (or any
->    HTTP sink) yourself. Read the DSN via `serverEnv` inside the middleware.
-> 2. Wait for pracht to expose a handler-wrap hook for the adapter, then use
->    Sentry's Cloudflare SDK properly.
->
-> The same applies to `@sentry/vercel-edge`: verify how the init hooks into
-> the runtime before installing; if it needs to own the handler, fall back to
-> option 1. (This mirrors the OTel-edge honesty note below.)
-
-pracht middleware is wrap-around: `await next()` invokes the rest of the
-request and resolves to the final `Response`, so the span naturally covers
-the loader/handler and ends when they finish.
-
-Register it in `defineApp({ middleware: { observability: "./..." } })` (the
-top-level `middleware` field is a *registry* keyed by name — not an ordered
-chain). To actually wrap requests, place `"observability"` first in every
-chain that should cover them:
+OpenTelemetry: same file, same `isFailure`, with this export:
 
 ```ts
-defineApp({
-  middleware: { observability: "./middleware/observability.ts", auth: "./middleware/auth.ts" },
-  api: { middleware: ["observability"] },           // all API routes
-  routes: [
-    group({ middleware: ["observability"] }, [      // all pages
-      group({ middleware: ["auth"] }, [ /* protected routes */ ]),
-    ]),
-  ],
-});
+import { SpanStatusCode, trace } from "@opentelemetry/api";
+
+export const middleware: MiddlewareFn = ({ request, route }, next) =>
+  trace.getTracer("pracht").startActiveSpan(`${request.method} ${route.path}`, async (span) => {
+    try {
+      const response = await next();
+      span.setAttribute("http.response.status_code", response.status);
+      if (response.status >= 500) span.setStatus({ code: SpanStatusCode.ERROR });
+      return response;
+    } catch (error) {
+      if (isFailure(error)) {
+        span.recordException(error as Error);
+        span.setStatus({ code: SpanStatusCode.ERROR });
+      }
+      throw error;
+    } finally {
+      span.end();
+    }
+  });
 ```
 
-Ordering lives in these `middleware: [...]` arrays — always place
-observability first so it spans the rest of the chain.
+Register it first in every chain it should cover:
 
-### OpenTelemetry path
+| Router | Pages | API routes |
+| --- | --- | --- |
+| Manifest (`src/routes.ts`) | `middleware: { observability: "./middleware/observability.ts" }` registry, then `"observability"` first in the outermost `group({ middleware: [...] })` | `"observability"` first in `api.middleware` |
+| Pages (`src/pages/`) | Put the body in `src/pages/_middleware.ts` (merge into an existing one: observability outermost) | `_middleware` skips `src/api/`: export a `withObservability<H extends ApiRouteHandler>(handler: H): H` returning `Object.assign(async (args) => …, handler) as H` with the same `try`/`catch` around `handler(args)`, so validated handlers keep their types, schemas, and OpenAPI metadata; `export const POST = withObservability(async (args) => …)` |
 
-```bash
-pnpm add @opentelemetry/api @opentelemetry/sdk-trace-node @opentelemetry/auto-instrumentations-node
-```
+Order comes only from `middleware: [...]` arrays, never the registry.
 
-Create a SDK init module that runs at server entry — for Node, use the
-`--require ./otel.cjs` flag; for Cloudflare/Vercel edge, OTel is more limited
-(use HTTP exporter directly). Surface this trade-off; don't pretend OTel
-edge is plug-and-play.
+## Step 5: Loader spans
 
-## Step 3: Loader/API tracing
-
-For each loader and API handler, wrap the body in a span.
+Wrap loaders that call a database or upstream API, not every loader (Custom:
+skip this step):
 
 ```ts
-import * as Sentry from "@sentry/node";
+import type { LoaderArgs } from "@pracht/core";
+import * as Sentry from "@sentry/node"; // "@sentry/cloudflare" on Cloudflare
 
-export async function loader({ request }) {
-  return Sentry.startSpan({ name: "loader: dashboard", op: "function" }, async () => {
-    return { /* ... */ };
+export async function loader({ params }: LoaderArgs) {
+  return Sentry.startSpan({ name: "loader dashboard", op: "function" }, async () => {
+    return { project: await getProject(params.id) };
   });
 }
 ```
 
-Auto-injection is out of scope; provide a snippet, recommend wrapping the 5-10
-slowest loaders (cross-reference with `audit-bundles` perf hotspots).
+OpenTelemetry: `startActiveSpan` with `span.end()` in `finally`.
 
-## Step 4: Web Vitals on the client
+## Step 6: Web Vitals
 
-Use the framework hook from a component mounted by a shared shell:
+Put the reporter in the islands directory (it runs on `full` and `islands`
+routes; `hydration: "none"` reports nothing) and render it once per shell.
 
 ```tsx
-import { useWebVitals } from "@pracht/core";
+// src/islands/Vitals.tsx
+import { useWebVitals, withBase } from "@pracht/core";
 
-export function Vitals() {
+export default function Vitals() {
   useWebVitals((metric) => {
-    navigator.sendBeacon?.(
-      "/api/telemetry/vitals",
-      JSON.stringify({ name: metric.name, value: metric.value, id: metric.id, path: location.pathname }),
+    navigator.sendBeacon(
+      withBase("/api/telemetry/vitals"), // static adapter: your collector's absolute URL
+      JSON.stringify({ name: metric.name, value: metric.value, rating: metric.rating, id: metric.id, path: location.pathname }),
     );
   });
   return null;
 }
 ```
 
-The hook is safe during SSR, lazy-loads `web-vitals` after mount, and shares a
-single observer set across callers. No separate dependency, hydration guard,
-or client-only module is needed, and apps that never call it ship no metrics
-runtime.
-
-## Step 5: Beacon endpoint
+Apps already shipping `@sentry/browser` use its vitals instead.
 
 ```ts
 // src/api/telemetry/vitals.ts
@@ -198,152 +262,87 @@ import type { ApiRouteArgs } from "@pracht/core";
 
 export async function POST({ request }: ApiRouteArgs) {
   const body = await request.text();
-  // Forward to your destination (Sentry, Honeycomb, custom store).
-  // Keep body small; do not block on the upstream.
-  console.log("vitals", body);
+  if (body.length > 2048) return new Response(null, { status: 413 });
+  console.log("web-vital", body); // your sink; hand async work to waitUntil()
   return new Response(null, { status: 204 });
 }
 ```
 
-For Sentry users, Sentry's browser SDK can capture Web Vitals natively —
-prefer that over a custom beacon if you've gone the Sentry route.
+## Step 7: Agent traffic (capability apps only)
 
-## Step 6: Agent traffic (capability apps only)
+Every dispatch already emits a `CapabilityAuditEvent`; register one sink:
 
-Skip when `pracht inspect agents --json` reports an empty `capabilities` list.
-That only means there are no capability operations to audit; `llms.txt`, MCP,
-or Web Bot Auth may still expose other agent-facing surfaces. When capabilities
-do exist, every dispatch already emits a structured `CapabilityAuditEvent` —
-nothing is instrumented per capability, a sink just has to be registered.
-
-```ts [src/server/audit.ts]
+```ts
+// src/server/audit.ts
 import { addCapabilityAuditListener } from "@pracht/core/server";
 
 const stopAuditLog = addCapabilityAuditListener("audit-log", (event) => {
   console.log(
     JSON.stringify({
       msg: "capability",
-      at: new Date().toISOString(),
       capability: event.capability,
       effect: event.effect,
       transport: event.transport, // "http" | "webmcp" | "mcp" | "server"
-      via: event.via, // causal transport for nested invokeCapability()
+      via: event.via, // outer transport of a nested invokeCapability()
       outcome: event.outcome, // "ok" or the envelope error code
       status: event.status,
       durationMs: Math.round(event.durationMs),
       agent: event.agent?.agentDomain ?? event.agent?.keyId ?? null,
+      account: event.tokenAuth, // { subject, clientId } for OAuth MCP calls, else null
     }),
   );
 });
 
-if (import.meta.hot) {
-  import.meta.hot.dispose(stopAuditLog);
-}
+if (import.meta.hot) import.meta.hot.dispose(stopAuditLog);
 ```
 
-The OTel version records a counter and a histogram keyed on
-capability/transport/outcome, and backdates a span with
-`startTime: Date.now() - event.durationMs` (the dispatch has already
-finished when the sink runs). The full snippet is on the agent-trust docs page.
+OpenTelemetry sink: copy it from https://pracht.resynapse.dev/docs/agent-audit.
 
-Import the module from an eagerly loaded server module. The adapter's configured
-`createContextFrom` module is one portable option: add `import "./audit.ts"`
-there so the generated entry registers the sink before request handling. A
-custom server entry can import it directly. Do not rely on an unrelated route,
-API route, middleware, or `src/server/` registry module; those modules are lazy
-and can miss earlier capability calls.
+Import `./audit.ts` from an eagerly loaded module: `src/worker.ts` on
+Cloudflare with `workerEntry`, else the adapter's `createContextFrom` module.
+With none, create `src/server/context.ts` holding the import and a
+`createContext` returning the adapter's default context (Node `() => ({})`,
+Cloudflare `({ env, executionContext }: CloudflareContextArgs) => ({ env,
+executionContext })`, Netlify `({ context }: NetlifyContextArgs) => context`,
+Vercel the same with `VercelContextArgs`; types from the adapter package), and set `createContextFrom:
+"/src/server/context.ts"` on the adapter.
 
-Key properties to state when scaffolding this:
-
-- Sinks are invoked synchronously, so keep work before the callback returns or
-  reaches its first `await` cheap. A returned promise is never awaited, and a
-  synchronous throw is swallowed (first failure per sink reported via
-  `console.warn`, naming it), so a broken exporter cannot fail the call.
-- **Always pass a stable name** as the first argument. Registering the same
-  name again replaces that sink, which is what keeps a module-scope call safe
-  under dev HMR: Vite re-executes importers on every save, so an unkeyed
-  registration would add a fresh closure per keystroke and deliver every event
-  N times. Never compute the name. Register the returned unsubscribe with
-  `import.meta.hot.dispose()` too, so removing the module or renaming the sink
-  cannot leave the old name active until the dev server restarts.
-- `setCapabilityAuditHook()` is a **single slot** — a second call replaces the
-  first. Use `addCapabilityAuditListener()` whenever more than one sink exists;
-  it returns an unsubscribe handle that removes only its own registration.
-- Warning suppression is per named registration, so differently named sinks
-  still report independently when they reuse one callback.
-- Delivery snapshots the registered sinks before callbacks run. Adding or
-  replacing a sink from inside a callback takes effect on the next dispatch,
-  so the current event is never delivered twice to one name.
-- A sink's returned promise is handed to the request's `waitUntil()`, so an
-  `async` sink finishes after the response on every adapter (Cloudflare
-  `ctx.waitUntil`, Netlify/Vercel `context.waitUntil`, Node's shutdown drain)
-  and its rejection is reported. A batching exporter that flushes on its own
-  schedule should be flushed from middleware with
-  `args.waitUntil(exporter.flush())` — never reach for
-  `context.executionContext.waitUntil`.
-- Audit events cover *dispatch* only. A cross-origin 403, an unknown-capability
-  404, and an unknown MCP tool name all return before dispatch and emit
-  nothing, so do not build a reconnaissance alert on these events — use the
-  HTTP access log for that.
-
-In dev the same events are already collected: the **Agents** section of
-`/_pracht` shows recent dispatches with transport, `via`, verified identity,
-outcome, and duration, and `/_pracht.json` exposes all of them under
-`agentTraffic`. The page counts verified identities, MCP, and MCP-caused
-composition as agent-attributed; shows top-level unsigned HTTP, HTTP-caused
-composition, and client-declared WebMCP markers separately as unverified client
-dispatches; and hides only `invokeCapability()` work with no served-request
-provenance behind a first-party toggle, so the panel's visible count can be
-lower than the sink's.
-Counts and empty-state conclusions only cover the retained window when older
-events have been dropped. Use it to confirm the sink sees what the panel sees
-before wiring a paid backend. Adapter-owned dev servers do not register this
-middleware: on Cloudflare `workerd`, `/_pracht` and `/_pracht.json` return 404.
-Validate the sink from its own output there; a missing panel is not a failed
-audit hook.
-
-## Step 7: Sampling and PII
-
-- Set `SENTRY_TRACES_SAMPLE_RATE` to a small number (0.05–0.10) in
-  production.
-- Scrub auth headers and cookies from breadcrumbs:
-  ```ts
-  Sentry.init({ beforeSend(event) { delete event.request?.headers?.cookie; return event; } });
-  ```
-- Never send loader return values verbatim — they often contain user data.
+Keep the literal sink name and the `dispose` line so HMR replaces the sink.
 
 ## Step 8: Verify
 
-- Trigger a deliberate error in dev and confirm it lands in Sentry/OTel.
-- Open a route, check the Web Vitals beacon fires (Network tab).
-- If an audit sink was added: call a capability in dev and confirm the event
-  reaches both the sink and, when the adapter exposes it, the Agents panel at
-  `/_pracht`. On Cloudflare's adapter-owned dev server, validate the sink output
-  directly because the panel does not exist.
-- Confirm `pnpm test` and `pnpm e2e` still pass.
-- Run `pracht typegen` if any routes were added (the beacon API route does
-  not affect page-route types, but re-run when in doubt).
-- Run `pracht verify --json` and confirm no failures.
+Before building, add a temporary `src/api/debug-error.ts` exporting `GET() { throw new Error("observability check"); }` (pages router:
+wrapped in `withObservability`). Serve: Node `pnpm build && SENTRY_DSN=…
+SENTRY_DEBUG=1 pnpm start` (OTel: the `OTEL_*` variables plus
+`OTEL_LOG_LEVEL=debug`), otherwise `pnpm dev`; its URL replaces
+`localhost:3000`.
+
+1. Errors and redaction: `curl -i -H 'Authorization: Bearer test-secret'
+   localhost:3000/api/debug-error` returns 500 and the server log shows the
+   SDK sending the event (non-Node Sentry: `debug: true` in the init until
+   done; Custom: the structured error line). Ask the user to confirm it reached
+   the backend without `Authorization` or cookies.
+2. No false positives: a route that throws `notFound()` sends no event.
+3. Vitals: `curl -s -o /dev/null -w '%{http_code}' -X POST
+   localhost:3000/api/telemetry/vitals -d '{"name":"LCP","value":1}'` prints
+   `204`; then open a page in a browser, switch tabs, and see a `web-vital`
+   line in the server log. Static adapter: this browser half is the only
+   check, served by `pracht preview`, observed at the collector.
+4. Audit sink: call a `read` capability with test input (`curl -X POST` its
+   non-null `httpPath` from `pracht inspect capabilities --json`, else a page
+   whose loader invokes one) and confirm one log line.
+5. Stop the server, delete `debug-error.ts`, rebuild if built, and run
+   `pracht typegen` if `src/pracht.d.ts` exists. If `.pracht/app-graph.json`
+   exists, review `pracht plan` (expect only the observability middleware and
+   the vitals route), then `pracht plan --write`.
+6. Run the project's `typecheck` script if present, then `pracht verify --json`
+   and confirm no failures.
 
 ## Rules
 
-1. Confirm adapter compatibility before installing the SDK package
-   (Sentry has separate packages per runtime), and never scaffold a pattern
-   the runtime can't actually run — see the Cloudflare/Vercel-edge caveat in
-   Step 2. Read `SENTRY_DSN` and friends via `serverEnv` inside functions,
-   never `process.env` at module scope.
-2. Top-level `middleware` in `defineApp` is a name→path *registry*, not an
-   ordered chain. Place `"observability"` first in every `group({
-   middleware: [...] })` and in `api.middleware` so it wraps the rest.
-3. Web Vitals only matter for SSR/SSG/ISG routes that hydrate; SPA-only
-   routes still benefit but the values reflect the post-bootstrap state.
-4. Sample traces (≤ 10%) in production; full sampling in dev.
-5. Never send raw cookies, auth headers, or full loader payloads to a
-   third-party SaaS. The same applies to audit events: log the capability
-   name, effect, transport, outcome, and agent domain — not the capability's
-   input, which is application data.
-6. Keep the synchronous part of an audit sink cheap: no CPU-heavy work or
-   synchronous network call. Returned promises are fire-and-forget; the runtime
-   does not await them or catch their rejections.
+1. Inside `src/`, read secrets through `serverEnv` inside functions, never at
+   module scope; preload files outside `src/` use `process.env`.
+2. Never send cookies, auth headers, loader return values, or capability
+   input to a third party.
 
 $ARGUMENTS

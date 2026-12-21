@@ -19,13 +19,15 @@ test("greeting resolves the locale from Accept-Language and varies on it", async
 });
 
 test("locale switching rejects URL-normalized cross-origin return targets", async ({ request }) => {
-  const response = await request.post("/api/locale", {
-    form: { locale: "nl", next: "/\t/evil.example/phish" },
-    maxRedirects: 0,
-  });
+  for (const next of ["/\t/evil.example/phish", "/.//evil.example/phish"]) {
+    const response = await request.post("/api/locale", {
+      form: { locale: "nl", next },
+      maxRedirects: 0,
+    });
 
-  expect(response.status()).toBe(303);
-  expect(response.headers()["location"]).toBe("/greeting");
+    expect(response.status()).toBe(303);
+    expect(response.headers()["location"]).toBe("/greeting");
+  }
 });
 
 test("a prerendered locale prefix is remembered by the unprefixed detector", async ({ page }) => {

@@ -1,10 +1,11 @@
 ---
 name: scaffold-e2e
-version: 1.1.1
+version: 1.2.2
 description: |
-  Set up Playwright for a pracht app with a config that boots `pracht dev` or
-  `pracht preview`, plus a smoke test per route for status, title, console
-  errors, and navigation.
+  Set up Playwright for a pracht app: install it, generate a
+  `playwright.config.ts` that boots `pracht dev` (or the build via
+  `pracht preview`), and emit a smoke test per route plus a client-navigation
+  test.
   Use for "scaffold E2E", "set up Playwright", "add browser tests", "smoke test
   my routes".
 allowed-tools:
@@ -19,22 +20,24 @@ allowed-tools:
 
 # Pracht Scaffold E2E
 
-Generate a Playwright suite that exercises the live app. Aligns with
-https://pracht.resynapse.dev/docs/recipes/testing.md.
+Generate a Playwright suite for the running app
+(https://pracht.resynapse.dev/docs/recipes/testing). Commands are shown for
+pnpm; use the manager the lockfile names (`npm i -D` / `npm run`,
+`yarn add -D` / `yarn`, `bun add -d` / `bun run`).
 
-## Step 1: Decide which build the tests run against
+MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*` and `verify` tools.
 
-Ask the user (default: `dev`):
+## Step 1: Pick the server the tests run against
 
-1. **`pracht dev`** — fast, HMR, but can mask production-only bugs (different
-   bundling, different SSG/ISG flow).
-2. **Production runtime** — `pracht preview`: purpose-built, it builds and
-   serves the production output locally for both Node and Cloudflare targets
-   (Vercel prints guidance instead). Use `pracht preview --skip-build` to
-   serve an existing build after an explicit `pracht build`. Prefer this over
-   hand-rolling `node dist/server/server.js`, which is Node-adapter-only and
-   skips the build.
-3. **External URL** — user provides `BASE_URL`; tests do not boot the server.
+Read the adapter from `vite.config.ts`, then ask the user (default: dev):
+
+| Choice | Adapters | `webServer.command` | Port |
+| --- | --- | --- | --- |
+| Dev | all | the project's `dev` script (`pnpm dev`) | 3000 |
+| Production build | Node, Cloudflare, static | `pracht preview` | 3000 |
+| Production build | Netlify | `pracht build && netlify dev` | 8888 |
+| Production build | Vercel | none — use an external URL | — |
+| External URL | all | none; the user sets `BASE_URL` | — |
 
 ## Step 2: Install
 
@@ -43,14 +46,25 @@ pnpm add -D @playwright/test
 pnpm exec playwright install chromium
 ```
 
-Add `firefox` and `webkit` only if the user requests them.
+## Step 3: Keep Vitest out of `e2e/`
 
-## Step 3: Write `playwright.config.ts`
+Vitest's default include also matches `*.spec.ts`. If a `vitest.config.*` (or a
+`test` block in `vite.config.*`) exists, append `"e2e/**"` to its
+`test.exclude`; with no `exclude`, set `[...configDefaults.exclude, "e2e/**"]`
+(`configDefaults` from `vitest/config`).
+
+## Step 4: Write `playwright.config.ts`
+
+If one exists, show the diff and merge; never clobber. `BASE` is the Vite
+`base` without its trailing slash (`""` when the base is `/`). `READY` is a
+public page path that answers 200 (`/` only if the app has an index route).
 
 ```ts
 import { defineConfig, devices } from "@playwright/test";
 
-const PORT = Number(process.env.PORT ?? 3000);
+const PORT = Number(process.env.PORT ?? 3000); // 8888 for netlify dev
+const BASE = "";
+const READY = "/";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -65,120 +79,131 @@ export default defineConfig({
   webServer: process.env.BASE_URL
     ? undefined
     : {
-        command: "pnpm dev", // or "pracht preview" for the production runtime — choose at scaffold time
-        url: `http://localhost:${PORT}`,
+        command: "pnpm dev", // from the Step 1 table
+        url: `http://localhost:${PORT}${BASE}${READY}`,
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,
       },
-  projects: [
-    { name: "chromium", use: devices["Desktop Chrome"] },
-  ],
+  projects: [{ name: "chromium", use: devices["Desktop Chrome"] }],
 });
 ```
 
-If `playwright.config.ts` already exists, merge — do not clobber.
-
-## Step 4: Generate per-route smoke tests
-
-MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `generate_*`, `doctor`, and `verify` tools to the CLI.
+## Step 5: Per-route smoke tests
 
 ```bash
 pracht inspect routes --json
 ```
 
-For every route entry, generate one spec under `e2e/smoke/`. Skip routes with
-dynamic segments unless the user provides example params (ask via
-`AskUserQuestion`).
+One spec per route at `e2e/<name>.spec.ts`, where `<name>` is the route path
+with `:` dropped, `*` → `splat`, `/` → `-` (`/` → `index`,
+`/blog/:slug` → `blog-slug`). That is the file `pracht generate route` writes
+once Playwright is set up: **skip any route whose spec already exists.**
 
-Per-route template:
+| Route | Visit path | Assertion |
+| --- | --- | --- |
+| static path | `${BASE}<path>` | template below |
+| dynamic (`:param`, `*`) | ask the user for a real example via `AskUserQuestion`; skip if none | template below |
+| `middleware` non-empty (likely gated) | ask whether anonymous users are redirected | redirect variant below |
 
 ```ts
 import { test, expect } from "@playwright/test";
 
-test.describe("smoke: <path>", () => {
-  test("loads with 200 and a title", async ({ page }) => {
-    const errors: string[] = [];
-    page.on("console", (msg) => {
-      if (msg.type() === "error") errors.push(msg.text());
-    });
-    page.on("pageerror", (err) => errors.push(err.message));
+test("smoke: <path>", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("console", (msg) => msg.type() === "error" && errors.push(msg.text()));
+  page.on("pageerror", (err) => errors.push(err.message));
 
-    const response = await page.goto("<path>");
-    expect(response?.status(), "HTTP status").toBeLessThan(400);
-    await expect(page).toHaveTitle(/.+/);
-    expect(errors, "no console errors").toEqual([]);
-  });
+  const response = await page.goto("<visit path>");
+  expect(response?.status(), "HTTP status").toBeLessThan(400);
+  await expect(page).toHaveURL(/<visit path, regex-escaped>\/?$/);
+  await expect(page.locator("body")).not.toBeEmpty();
+  expect(errors, "no console errors").toEqual([]);
 });
 ```
 
-## Step 5: Generate a navigation crawl
+Redirect variant for gated routes: replace the `toHaveURL` line with
+`await expect(page).toHaveURL(/\/login(\?|$)/)`, using the middleware's exact
+login path (authenticated coverage is not in scope). Add `toHaveTitle(/.+/)` only when
+the route or its shell exports `head()` with a `title`.
 
-A single `e2e/navigation.spec.ts` that:
+## Step 6: Client-navigation test
 
-1. Visits the home route.
-2. Waits for hydration with the documented readiness idiom before touching
-   anything — otherwise the crawl races hydration and clicks fall through to
-   full page loads:
-   ```ts
-   await page.waitForFunction(() => (window as any).__PRACHT_ROUTER_READY__);
-   ```
-3. Collects every same-origin `<a href>`.
-4. Clicks each in turn, asserts no console errors, no 4xx/5xx.
-
-This catches client-router intercept regressions and broken links.
-
-## Step 6: Generate a hydration check (optional)
-
-If any route is `render: "ssr"` or `"ssg"`/`"isg"`:
+Pick a START whose `hydrationEffective` is `"full"` (`__PRACHT_ROUTER_READY__`
+is never set on `islands` / `none` pages) and that visibly links to a route
+not in `GATED`; if none exists, report that and emit no spec. Fill both sets
+with pathnames START links to (with `BASE`, no trailing slash): `GATED` for
+routes Step 5 found redirect anonymous visitors and any path whose loader
+redirects, `DOCUMENT_NAV` for `islands` / `none` routes and
+`speculation: { mode: "prerender" }` routes (they load a new document).
 
 ```ts
-test("server HTML matches client render", async ({ page }) => {
+import { test, expect } from "@playwright/test";
+
+const START = "<visit path of a full-hydration route>";
+const GATED = new Set<string>([]);
+const DOCUMENT_NAV = new Set<string>([]);
+const trim = (p: string) => p.replace(/\/$/, "");
+
+test("internal links navigate without errors", async ({ page }) => {
   const errors: string[] = [];
-  page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
-  await page.goto("<path>");
-  await page.waitForLoadState("networkidle");
-  expect(errors.filter((e) => /Hydration|hydrat/i.test(e))).toEqual([]);
+  page.on("console", (msg) => msg.type() === "error" && errors.push(msg.text()));
+  page.on("pageerror", (err) => errors.push(err.message));
+
+  await page.goto(START);
+  await page.waitForFunction(() => (window as any).__PRACHT_ROUTER_READY__);
+  const origin = new URL(page.url()).origin;
+  const links = await page.$$eval("a[href]:not([target]):not([download])", (as) =>
+    (as as HTMLAnchorElement[])
+      .filter((a) => a.checkVisibility())
+      .map((a) => [a.getAttribute("href")!, a.href] as const),
+  );
+  const targets = [...new Map(links.map(([attr, abs]) => [abs, attr]))]
+    .map(([abs, attr]) => ({ attr, url: new URL(abs) }))
+    .filter(({ url }) => url.origin === origin && !url.hash && !/\.\w+$/.test(url.pathname))
+    .filter(({ url }) => !url.pathname.startsWith("<BASE>/api/") && !GATED.has(trim(url.pathname)));
+  expect(targets.length, "START has internal links").toBeGreaterThan(0);
+
+  for (const { attr, url } of targets) {
+    await page.goto(START);
+    await page.waitForFunction(() => (window as any).__PRACHT_ROUTER_READY__);
+    await page.evaluate(() => ((window as any).__e2eDoc = true));
+    await page.locator(`a[href="${attr}"]:visible`).first().click();
+    await page.waitForURL((u) => trim(u.pathname) === trim(url.pathname) && u.search === url.search);
+    await expect(page.locator("body")).not.toBeEmpty();
+    if (!DOCUMENT_NAV.has(trim(url.pathname))) {
+      expect(await page.evaluate(() => (window as any).__e2eDoc), `client nav to ${attr}`).toBe(true);
+    }
+  }
+  expect(errors, "no console errors").toEqual([]);
 });
 ```
 
-## Step 7: Wire `package.json`
+## Step 7: Hydration-mismatch check (optional)
 
-```json
-{
-  "scripts": {
-    "e2e": "playwright test",
-    "e2e:ui": "playwright test --ui"
-  }
-}
-```
+Emit only when testing `pracht dev` or a build with
+`pracht({ client: { hydrationWarnings: true } })` (never ship it): the Step 5
+template, plus `await page.locator("html[data-pracht-hydrated]").waitFor()`
+after `goto` (`islands` routes: `html[data-pracht-islands-hydrated]`, `load`
+islands only), asserting `errors.filter((e) => /hydrat/i.test(e))` is empty.
 
-If an `e2e` script already exists in the project, confirm before
-overwriting.
+## Step 8: Wire `package.json`
 
-## Step 8: Run
+Add `"e2e": "playwright test"` and `"e2e:ui": "playwright test --ui"`. If an
+`e2e` script already exists, ask before changing it.
+
+## Step 9: Run
 
 ```bash
 pnpm e2e
 pracht verify --json
 ```
 
-If specs fail on first run, report. Common first-run failures:
-- Port collision (already-running dev server).
-- Missing browser binary (`playwright install chromium`).
-- Strict CSP blocking inline test scripts (rare).
+Report failures verbatim. Common first-run causes: a server already on the
+port, a missing browser, a wrong `BASE` or `READY`.
 
-## Rules
+## Rule for specs you add later
 
-1. Source of routes is `pracht inspect routes --json`. Do not glob
-   `src/routes/**`.
-2. Skip dynamic-segment routes unless example params are provided.
-3. Never overwrite an existing `playwright.config.ts` without diffing first.
-4. If the app uses typed routes, run `pracht typegen --check` before generating specs and prefer imported `href()` for test URLs in app-owned route fixtures.
-5. Use `webServer` to boot `pracht dev` or `pracht preview` so CI works
-   out-of-the-box.
-6. Console-error capture is mandatory — silent JS errors are the most common
-   pracht hydration regression.
-7. Wait for `window.__PRACHT_ROUTER_READY__` before interacting with the
-   page in any spec that relies on client-side navigation.
+Before clicking or typing, wait for `window.__PRACHT_ROUTER_READY__` on `full`
+routes and for the widget's own state on `islands` routes.
 
 $ARGUMENTS

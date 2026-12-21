@@ -32,10 +32,10 @@ const KNOWN_TOOLS = new Set(["AskUserQuestion", "Bash", "Edit", "Glob", "Grep", 
 // audit-* skills are read-only by policy: they report, they don't mutate the
 // project. Edit is never allowed. Write is allowed only for skills that
 // legitimately emit new artifacts as part of the audit:
-// - audit-a11y writes a one-off axe runner script (scripts/audit-a11y.ts) and
-//   its JSON report when Playwright is not already wired.
-// - audit-seo generates sitemap.xml / robots.txt drafts from the route
-//   manifest (its Step 5 is explicitly about emitting a sitemap).
+// - audit-a11y writes a one-off axe runner and its JSON report under
+//   /tmp/pracht-a11y, outside the project.
+// - audit-seo writes sitemap.xml / robots.txt drafts to seo-draft/ from the
+//   route manifest.
 const AUDIT_WRITE_EXCEPTIONS = new Set(["audit-a11y", "audit-seo"]);
 
 // Old skill names that were renamed with a `pracht-` prefix. A `/debug`-style
@@ -65,9 +65,13 @@ const GLOBAL_CLI_FLAGS = new Set(["help", "version"]);
 //   "_pracht/headers.json" and "_pracht/isg.json" under the client dir
 //   ("dist/client") only for targets that consume them there; static exports
 //   keep the canonical server manifests private to build tooling
+// - Env-safety report: vite-plugin/src/env-safety.ts writes
+//   "_pracht/env-safety.json" under the client dir; `pracht verify` reads it
 // - Vite client manifest: Vite writes "dist/client/.vite/manifest.json";
 //   build.ts moves it to "dist/server/.vite/client-manifest.json"
 //   (relocateClientManifest in build-metadata.ts) so no host serves it
+// - @pracht/content llmsTxtArtifacts() also writes "dist/client/llms-full.txt"
+//   unless `fullPath: false` (packages/content/src/artifacts.ts)
 // - Generated llms.txt: build.ts writes "dist/client/llms.txt" when the plugin's
 //   llmsTxt option is enabled (docs/LLMS_TXT.md)
 // - OpenAPI companion output: @pracht/openapi's vite plugin emits its document
@@ -87,9 +91,9 @@ const BUILD_OUTPUT_PATTERNS: RegExp[] = [
   /^dist\/(?:client|server)\/?$/,
   /^dist\/server\/(?:server\.js|worker\.js|wrangler\.json|isg-manifest\.json|headers-manifest\.json|budget-report\.json|css-manifest\.json|routing\.json)$/,
   /^dist\/client\/_pracht\/?$/,
-  /^dist\/client\/_pracht\/(?:headers\.json|isg\.json)$/,
+  /^dist\/client\/_pracht\/(?:headers\.json|isg\.json|env-safety\.json)$/,
   /^dist\/server\/\.vite\/client-manifest\.json$/,
-  /^dist\/client\/(?:llms\.txt|openapi\.json)$/,
+  /^dist\/client\/(?:llms\.txt|llms-full\.txt|openapi\.json)$/,
   // The app's bundled service worker: build.ts runs the worker build with
   // outDir dist/client (SERVICE_WORKER_OUTPUT_FILE in plugin-service-worker.ts).
   /^dist\/client\/service-worker\.js$/,

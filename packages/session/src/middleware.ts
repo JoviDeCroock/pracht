@@ -157,7 +157,20 @@ async function finalize<Data extends Record<string, unknown>>(
 
   if (!storage.isDirty(session)) return varied;
   if (!shouldCommit(varied, session)) return varied;
+  // A handler that committed or destroyed its own copy of the session owns the
+  // cookie. Appending ours after it would win in the browser and undo a logout
+  // or a login's `regenerate()`.
+  if (setsCookie(varied, storage.cookieName)) return varied;
   return storage.commit(session, varied);
+}
+
+function setsCookie(response: Response, name: string): boolean {
+  const headers = response.headers as Headers & { getSetCookie?(): string[] };
+  const values =
+    typeof headers.getSetCookie === "function"
+      ? headers.getSetCookie()
+      : (headers.get("set-cookie") ?? "").split(/,(?=\s*[^;=\s]+=)/);
+  return values.some((value) => value.trimStart().startsWith(`${name}=`));
 }
 
 /**

@@ -109,6 +109,24 @@ describe("rolling: true", () => {
     expect((await sessions.getSession(cookie)).get("userId")).toBeUndefined();
   });
 
+  it("leaves a cookie the handler set alone, so logout sticks", async () => {
+    const sessions = storage(true);
+    const seed = await sessions.getSession(null);
+    seed.set("userId", "u_1");
+    const cookie = toCookieHeader(await sessions.commitSession(seed));
+    const request = new Request("https://example.com/logout", { headers: { cookie } });
+
+    const middleware = sessionMiddleware(sessions);
+    const response = await middleware(middlewareArgs({ request }), async () => {
+      const own = await sessions.getSession(request);
+      return sessions.destroy(own, new Response(null, { status: 303 }));
+    });
+
+    const written = setCookies(response);
+    expect(written).toHaveLength(1);
+    expect((await sessions.getSession(toCookieHeader(written[0]))).get("userId")).toBeUndefined();
+  });
+
   it("still gives an anonymous visitor no cookie at all", async () => {
     // The cost of rolling must not be "every crawler gets a session".
     const sessions = storage(true);

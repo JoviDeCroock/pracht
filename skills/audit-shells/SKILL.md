@@ -1,10 +1,10 @@
 ---
 name: audit-shells
-version: 1.4.0
+version: 1.5.1
 description: |
   Audit pracht shells: missing `Loading()` on SPA routes, document tags inside a
-  shell, shells that drop `children`, unused shells, and shadowed
-  `ErrorBoundary` exports.
+  shell, shells that drop `children`, unused shells, and missing error
+  boundaries.
   Use for "audit shells", "check shell composition", "find unused shells", "is
   my layout structured correctly".
 allowed-tools:
@@ -16,147 +16,84 @@ allowed-tools:
 
 # Pracht Audit Shells
 
-Shells in pracht are named layout components composed around routes. The
-framework owns the document — shells must not render `<html>`, `<head>`, or
-`<body>`. They sit between the framework's HTML scaffold and the route
-component.
+Report-only. Shells are named layout components rendered around routes. The
+framework owns the document: a shell must not render `<html>`, `<head>`, or
+`<body>`.
 
 ## Step 1: Enumerate
 
 MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `doctor`, and `verify` tools to the CLI.
+Run `pracht` through the project's package manager (`pnpm exec pracht`, `npx pracht`).
 
 ```bash
-pracht inspect routes --json
+pracht inspect routes --json   # needs a vite config registering the pracht plugin
 ```
 
-Prerequisite: `pracht inspect` needs a vite config with the pracht plugin
-wired up; run it from the app root.
-
-For every shell used by the app, read its source file. Also list which routes
-use which shell (the JSON output includes resolved `shell` and `shellFile` per
-route). The JSON's top-level `mode` field tells you which router the app uses
-— see Step 3 for how that changes shell discovery.
+Build the usage map from `routes[]` **and** the non-null `notFound` entry:
+shell name → `shellFile` → routes (with each route's `render` and
+`hydrationEffective`). Read every shell file. `mode` says how shells are
+registered (Step 3).
 
 ## Step 2: Per-shell checks
 
-For each shell file:
+A shell module may export `Shell` (required), `loader`, `Loading`,
+`ErrorBoundary`, `head`, `headers`, and `serverIslands`. Accept any parameter
+spelling (`props`, destructuring) and sync or async functions.
 
-### 2a. Document-level tag misuse
+| Check | Rule | Severity |
+| --- | --- | --- |
+| 2a Document tags | `<html`, `<head`, `<body` in shell JSX break the document | `error` |
+| 2b Head tags | `<meta`, `<title>`, `<link rel` in shell JSX render into `<body>` — move them to `head()` | `warn` |
+| 2c `Shell` | named export `Shell` that renders `children` on every branch; a shell that never renders it blanks every page | `error` |
+| 2d `Loading` | a shell with a `render: "spa"` route and no `Loading` export: the initial SPA document shows the shell with an empty slot until the route's code and data load (client navigations keep the current page visible, so only first load is affected). Skip if the shell itself renders pending UI | `warn` |
+| 2e `head()` | must resolve to `HeadMetadata`: `title`, `lang`, `meta`, `link`, `script`, `fonts`, `styleNonce`, `fontNonce`, `scriptNonce`. A shell `head()` that always returns `undefined` → delete it | `info` |
+| 2f `headers()` | must resolve to `HeadersInit` (a plain object, a `Headers`, or `[name, value]` tuples). Always-`undefined` → delete it | `info` |
+| 2g `ErrorBoundary` | valid on shells and routes. A route's own boundary handles that route's loader errors; the shell boundary also wraps the `Shell` render itself, so never flag it as dead. Flag routes where neither the route nor its shell exports one | `info` |
+| 2h `serverIslands` | each listed server island is requestable under the middleware of **every** route using the shell — confirm its loader authorizes from `context`; deeper review belongs to `/audit-auth` | `warn` |
 
-Grep for `<html`, `<head>`, `<body>`, `<meta`, `<title>`, `<link rel`. Any of
-these inside a shell is a bug — the framework injects them based on `head()`
-exports. Recommend moving meta/title to the shell's `head()` export and
-removing the JSX tags.
+### 2i. `loader`
 
-### 2b. `Shell` export shape
+Shell data is read with `useShellData()` in the shell and its routes. It
+ships as `shellData` in full-hydration SSR/SSG/ISG documents and in
+route-state responses for every route on a serverful target (except
+same-shell navigations, which reuse it), so treat it as public there.
 
-- Must be a function component named `Shell`.
-- Must accept `{ children }: ShellProps`.
-- Must render `{children}` somewhere — flag shells that never render
-  `children` (hard to spot, blank page everywhere).
+- Run `/audit-loaders` checks on it (serializability applies only to shells
+  with full-hydration routes).
+- `useShellData()` is `undefined` while the shell renders without data (SPA
+  loading state, an error boundary after the shell loader failed). Flag
+  unguarded dereferences — `error` when the shell has a `render: "spa"` route.
+- Flag a shell loader used as an auth gate without gating middleware on its
+  routes: same-shell navigations ask the server to skip it. Gate in middleware
+  (`warn`).
+- Several route loaders under one shell fetching the same value (the current
+  user) may move into the shell loader (`info`) only when the value is the
+  same for every route and may stay stale across same-shell navigations, and
+  the shell serves no `render: "spa"` route on a static export (which fails
+  the build). Otherwise suggest a shared helper.
 
-### 2c. `Loading()` for SPA routes
+## Step 3: Registration and usage
 
-If any route assigned to this shell has `render: "spa"`, the shell SHOULD
-export a `Loading()` function that renders a placeholder during the
-client-only data fetch. Without it, users see blank content during navigation.
+| `mode` | Registration | Check |
+| --- | --- | --- |
+| `manifest` | `defineApp({ shells })` | a shell registered there but in no `routes[]` entry and not `notFound.shell` is unused (`info`, recommend removal) |
+| `pages` | each `_app.{tsx,ts,jsx,js}` file: `<pagesDir>/_app.tsx` as `"pages"`, `<pagesDir>/blog/_app.tsx` as `"pages:blog"` | confirm each route's `shell` is the nearest `_app` you expect and no directory silently falls back to `"pages"`. Shells replace, they do not nest: a directory `_app` needs its own `head()`/`headers()` |
 
-### 2d. `head()` export
+List routes that resolve to no shell (`shell: null`) for the user to confirm.
+An `_app` inside an underscore-reserved directory is a plain helper.
 
-- Optional, but recommended if the shell sets shared meta tags.
-- Verify return shape matches `{ title?, lang?, meta?, link?, script? }`.
-- Flag shells whose `head()` returns `undefined` unconditionally — delete the
-  export.
+## Step 4: Verify and report
 
-### 2e. `ErrorBoundary` export
+```bash
+pracht doctor --json
+```
 
-`ErrorBoundary` is a valid export on **both** shells and routes (see
-the `ShellModule` and `RouteModule` types exported by `@pracht/core`). The
-runtime resolves `routeMod.ErrorBoundary ?? shellModule.ErrorBoundary` — a
-shell-level boundary is the fallback for every route under that shell when
-the route doesn't declare its own.
+It reports duplicate `_app` files in one directory and graph errors; add its
+errors to the report.
 
-- A shell exporting `ErrorBoundary` is fine — often the right place for a
-  shared error fallback.
-- If **both** the shell and a route declare one, the route wins. Flag as
-  `info` at most, and only if the shell boundary is thereby unreachable for
-  every route under it (dead code).
+| Shell | File | Used by | Check | Issue | Severity |
+| --- | --- | --- | --- | --- | --- |
 
-### 2f. `headers()` export
-
-Shells may export `headers()` to contribute response headers (merged with
-route `headers()`). Optional, but if present:
-- Verify the return shape is a plain `HeadersInit`.
-- Flag shells whose `headers()` returns `undefined` unconditionally — delete
-  the export.
-
-### 2g. `loader` export
-
-Shells may export `loader(args)` for layout-level data, read with
-`useShellData()` in the shell and its routes. If present:
-- Run the audit-loaders checks on it: its return value is serialized into
-  every page under the shell (`shellData` in the hydration state and the
-  route-state JSON).
-- `useShellData()` returns `undefined` while the shell renders without its
-  data (SPA loading state, an error boundary after the shell loader failed).
-  Flag a shell that dereferences it unguarded.
-- Flag a shell loader used as an auth gate (redirecting anonymous users) with
-  no gating middleware on its routes: navigations inside the shell ask the
-  server to skip it. Gate in middleware.
-- Flag several routes under one shell whose loaders each fetch the same
-  layout-level value (the current user): that belongs in the shell loader.
-
-## Step 3: Coverage and waste
-
-Shell registration is mode-aware — check the `mode` field from the Step 1
-JSON first:
-
-- **Manifest apps** (`mode: "manifest"`): shells are
-  registered in `defineApp({ shells })`. Diff that registry against the
-  per-route resolved `shell`/`shellFile` values from the inspect JSON — the
-  JSON has no shell registry of its own, so "unused" means "registered in
-  `defineApp` but referenced by no route or group".
-- **Pages apps** (`mode: "pages"`): there is no `defineApp` shell registry.
-  Each `_app` file is auto-registered — `src/pages/_app.tsx` as `"pages"`,
-  `src/pages/blog/_app.tsx` as `"pages:blog"` — and owns the routes in its
-  directory subtree (see <https://pracht.resynapse.dev/docs/shells>). Shells **replace**, they do not
-  nest: the nearest `_app` above a route is the only one that renders it, so a
-  directory shell must carry its own `head()`/`headers()` rather than inherit
-  the parent's. "Unused shells" analysis does not apply; instead check
-  `pracht inspect routes --json` and confirm each route's `shell` is the
-  nearest `_app` you expect, and that no directory you meant to scope is
-  silently falling back to `"pages"`. An `_app` inside an underscore-reserved
-  tree (`src/pages/_components/_app.tsx`) is a plain helper, and two `_app`
-  files in one directory are a build, `doctor`, and `verify` error.
-
-Then report:
-
-- **Unused shells** (manifest apps only): registered but referenced by no
-  route or group. Recommend removal.
-- **Single-use shells**: shells used by exactly one route — sometimes a
-  signal the layout should be inlined. Flag as `info`.
-- **Routes without shells**: routes resolved to no shell. Usually intentional
-  for raw HTML responses, but worth listing.
-
-## Step 4: Report
-
-| Shell | File | Used by | Issue | Severity |
-| ----- | ---- | ------- | ----- | -------- |
-
-Severities: `error` (document tags, missing children), `warn` (no `Loading`
-on SPA routes, empty `headers()`), `info` (unused, single-use, shell
-`ErrorBoundary` shadowed by route-level boundaries on every route).
-
-## Rules
-
-1. Source of truth is `pracht inspect routes --json` — it shows resolved
-   shell-per-route after group inheritance.
-2. Read the shell source — do not infer from names.
-3. `Loading()` is a shell export (SPA-only fallback). `ErrorBoundary` is
-   valid on both shells and routes: the shell's boundary is the fallback,
-   the route's wins when both exist. Do not flag shell boundaries as bugs.
-4. Recommend deletions for unused shells; do not delete automatically.
-5. When in doubt about render mode interaction, cross-reference with
-   `tune-render-mode`.
+Do not delete or edit shells; recommend the change.
 
 $ARGUMENTS

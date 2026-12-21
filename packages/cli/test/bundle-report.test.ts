@@ -170,6 +170,18 @@ describe("collectBundleReport", () => {
     expect(formatBundleReport(report)).toContain("↳ shell ./shell.tsx");
   });
 
+  it("measures base-prefixed chunk URLs from the client dir root", () => {
+    const report = collectBundleReport({
+      base: "/docs/",
+      clientDir: createClientDirFixture({ "assets/chart.js": CHART_JS }),
+      clientEntryJs: [],
+      jsManifest: { "src/routes/a.tsx": ["/docs/assets/chart.js"] },
+      routes: [{ path: "/a", file: "./routes/a.tsx" }],
+    });
+    expect(report.routes[0].chunks[0].url).toBe("/docs/assets/chart.js");
+    expect(report.routes[0].totalGzipBytes).toBe(gzipSize(CHART_JS));
+  });
+
   it("keeps shared chunk origins local to the page and bills the shared entry once", () => {
     const url = "/assets/vendor.js";
     const report = collectBundleReport({

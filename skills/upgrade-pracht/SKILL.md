@@ -1,15 +1,16 @@
 ---
 name: upgrade-pracht
-version: 1.3.0
+version: 1.4.1
 description: |
   Upgrade `@pracht/*` packages: inventory versions, read the changelogs, map
   breaking changes to the app's code, apply, and verify with doctor, typegen,
-  build, and tests.
+  build, and tests — or stop at the impact report when only asked what changed.
   Use for "upgrade pracht", "update @pracht packages", "what changed in the new
   pracht version", "is this upgrade safe".
 allowed-tools:
   - Bash
   - Read
+  - Write
   - Edit
   - Grep
   - Glob
@@ -18,180 +19,132 @@ allowed-tools:
 
 # Pracht Upgrade
 
-Upgrade `@pracht/*` dependencies with the changelog read *before* the install,
-not after the build breaks.
+Read the changelogs *before* installing. Steps 1–4 are read-only. If the user
+only asked what changed or whether an upgrade is safe, stop after the Step 4
+report.
+
+Package-manager commands (pick by lockfile):
+
+| Action | pnpm | npm | yarn | bun |
+| --- | --- | --- | --- | --- |
+| Who resolves core | `pnpm why @pracht/core` | `npm ls @pracht/core` | `yarn why @pracht/core` | `bun pm ls --all \| grep @pracht/core` |
+| Install | `pnpm install` | `npm install` | `yarn install` | `bun install` |
 
 ## Step 1: Inventory
 
-List every installed pracht package and its resolved version:
+Read `dependencies` and `devDependencies` in `package.json` for every
+`@pracht/*` package, and the resolved version from
+`node_modules/<pkg>/package.json`. Latest published:
+`npm view <pkg> version`. `create-pracht` is a scaffolder, not a runtime
+dependency; ignore it.
+
+## Step 2: Versioning model
+
+| Packages | Line | Rule |
+| --- | --- | --- |
+| `@pracht/core`, `@pracht/capabilities`, `@pracht/vite-plugin` | 1.x, released together at one version | move the ones the app lists to the same version |
+| `@pracht/cli`, `@pracht/adapter-*` | 1.x, independent | semver: only a major is breaking |
+| `@pracht/content`, `i18n`, `image`, `markdown`, `openapi`, `preact-ssr-precompile`, `query`, `session`, `test` | 0.x, independent | a minor may be breaking — read `### Minor Changes` as carefully as majors |
+
+Most packages peer-depend on `@pracht/core` (and `@pracht/openapi` on
+`@pracht/cli` and `@pracht/vite-plugin`), so a new release can need a newer
+core than the app has. Read the target versions' peers before installing:
 
 ```bash
-pnpm list --depth 1 --json | grep -A2 '@pracht/'   # or read package.json + lockfile
+npm view <pkg>@<target> peerDependencies
 ```
 
-The family, in full: `@pracht/core`, `@pracht/cli`, `@pracht/vite-plugin`,
-`@pracht/adapter-node`, `@pracht/adapter-cloudflare`,
-`@pracht/adapter-netlify`, `@pracht/adapter-vercel`,
-`@pracht/adapter-static`, `@pracht/preact-ssr-precompile`,
-`@pracht/capabilities`, `@pracht/content`, `@pracht/markdown`,
-`@pracht/openapi`, `@pracht/image`, `@pracht/i18n`, `@pracht/session`,
-`@pracht/query`, `@pracht/test`, plus the `create-pracht` scaffolder (which is not a runtime
-dependency and does not need to move with the rest). Get the latest published
-versions with `npm view <pkg> version`.
+Check each peer against the app — notably `vite`, `preact` (`@pracht/query`
+accepts Preact 10 only), `preact-render-to-string`, `wrangler`, `sharp`,
+`playwright-core`, `@tanstack/preact-query`. Never force a conflict through
+with `--legacy-peer-deps` or `--force`: a second core copy splits the runtime.
+Coming from core 0.x, read every `### Major Changes` entry up to 1.0.0.
 
-## Step 2: Understand the versioning model
+## Step 3: Read the changelogs
 
-`@pracht/core`, `@pracht/capabilities` and `@pracht/vite-plugin` always
-release together at one version (a Changesets `fixed` group): upgrade them to
-the same version. Every other package is **independently versioned** —
-`@pracht/cli` is on 1.x while core is on 0.x — so there is no "one framework
-version". Two consequences:
-
-1. **Internal ranges stop at the minor.** Published packages depend on their
-   siblings with caret ranges on 0.x (e.g. `@pracht/core: ^0.20.0`), and a 0.x
-   caret never crosses a minor. `@pracht/vite-plugin`, the adapters,
-   `@pracht/content`, `@pracht/openapi`, `@pracht/session`, `@pracht/i18n`,
-   `@pracht/query`, and `@pracht/test` take `@pracht/core` as a peer, so upgrading core past their range fails with
-   `ERESOLVE` under npm and warns under pnpm; forcing it through
-   (`--legacy-peer-deps`, `--force`) can install a second core that splits the
-   runtime. Upgrade the whole family in one move.
-2. **Most packages are 0.x**, so under semver a *minor* bump may be breaking —
-   treat `### Minor Changes` entries on 0.x packages with the same care as
-   majors.
-
-After any upgrade, confirm a single core resolution:
-
-```bash
-pnpm why @pracht/core   # exactly one version may appear
-```
-
-## Step 3: Read the changelogs between installed and target
-
-Only `@pracht/cli` ships `CHANGELOG.md` in its npm tarball
-(`node_modules/@pracht/cli/CHANGELOG.md`); the other packages publish `dist/`
-only. Fetch their changelogs from the repo instead:
+Fetch each installed package's changelog from the repo (the npm tarballs carry
+none except the *installed* CLI, which ends at the installed release):
 
 ```
 https://raw.githubusercontent.com/JoviDeCroock/pracht/main/packages/<dir>/CHANGELOG.md
 ```
 
-| Package | Repo directory |
-| ------- | -------------- |
-| `@pracht/core` | `packages/framework` |
-| `@pracht/cli` | `packages/cli` |
-| `@pracht/vite-plugin` | `packages/vite-plugin` |
-| `@pracht/adapter-node` / `-cloudflare` / `-netlify` / `-vercel` / `-static` | `packages/adapter-*` |
-| `@pracht/preact-ssr-precompile` | `packages/preact-ssr-precompile` |
-| `@pracht/capabilities` | `packages/capabilities` |
-| `@pracht/content` | `packages/content` |
-| `@pracht/markdown` | `packages/markdown` |
-| `@pracht/openapi` | `packages/openapi` |
-| `@pracht/image` | `packages/image` |
-| `@pracht/i18n` | `packages/i18n` |
-| `@pracht/session` | `packages/session` |
-| `@pracht/query` | `packages/query` |
-| `@pracht/test` | `packages/test` |
-| `create-pracht` | `packages/start` |
+| Package | `<dir>` |
+| --- | --- |
+| `@pracht/core` | `framework` |
+| `@pracht/adapter-<name>` | `adapter-<name>` |
+| every other `@pracht/<name>` | `<name>` |
 
-Changelogs are changesets-generated: `## X.Y.Z` sections containing
-`### Major Changes` / `### Minor Changes` / `### Patch Changes`. Read every
-section between the installed and target version of every installed package.
+Sections are `## X.Y.Z` with `### Major Changes` / `### Minor Changes` /
+`### Patch Changes`. Read every section after the installed version up to the
+target; if the target's section is missing, report that instead of guessing.
 
 ## Step 4: Map changes onto this app
 
-Classify each entry as **breaking** / **feature** / **fix**. For each breaking
-(or 0.x minor) entry, grep the app for the APIs, exports, config options, and
-generated-file shapes it names, and record: affected files, the migration the
-changelog prescribes, and whether it can be applied mechanically. Also
-re-check peer ranges after a major target bump — `@pracht/vite-plugin`
-requires `vite` (^8), `@pracht/adapter-cloudflare` requires `vite` and
-`wrangler` (^4.81), `@pracht/core` requires `preact` (^10 or an 11 prerelease)
-and `preact-render-to-string` (^6.7), and `@pracht/query` requires
-`@tanstack/preact-query` (^5.91).
-
-Present the plan as a table:
+Classify each entry as breaking / feature / fix. For each breaking entry (and
+each 0.x minor), grep the app for the APIs, exports, options, and generated
+files it names; record affected files, the prescribed migration, and whether
+it is mechanical.
 
 | Package | Installed → Target | Breaking entries | App impact | Migration |
 | ------- | ------------------ | ---------------- | ---------- | --------- |
 
+Add peer conflicts from Step 2 as rows. Advisory request → stop here.
+
 ## Step 5: Confirm, then apply
 
-Use `AskUserQuestion` before touching anything when breaking migrations are
-required: confirm the target versions and which migrations to apply.
+Confirm the target versions and migrations with `AskUserQuestion`.
 
-Start from a clean tree so the upgrade can be undone without touching the
-user's own work:
+If `git status --porcelain` prints anything, ask the user to commit their work
+(or `git stash push -u -m pre-pracht-upgrade`); never upgrade on top of
+unrelated edits. Once it prints nothing, record `git rev-parse HEAD` as
+`<baseline>`.
 
-```bash
-git status --porcelain        # must print nothing
-```
-
-If it prints anything, ask the user to commit or `git stash push -u` their
-changes first; never upgrade on top of unrelated edits. Then:
-
-```bash
-pnpm up '@pracht/core@<v>' '@pracht/cli@<v>' '@pracht/vite-plugin@<v>' <adapters...>
-```
-
-Upgrade every installed `@pracht/*` package in the same command. Apply the
-agreed code migrations with minimal diffs, one changelog entry at a time.
-Then read the page behind each changed API with `pracht docs <topic>`, which
-serves the docs bundled with the newly installed CLI. A CLI without that
-command predates it; use https://pracht.resynapse.dev/llms.txt instead.
-
-Keep the whole upgrade, including fixes made during Step 6, in one dedicated
-commit when the user agrees to commits. Otherwise, once Step 6 passes, record it as a patch:
-`git add -A && git diff --cached --binary > ../pracht-upgrade.patch`.
+Edit each `@pracht/*` range in `package.json` in place — same section, same
+`^`/`~`/exact style — then run the table's install row once. Apply the agreed migrations one
+changelog entry at a time; read the docs for each changed API with
+`pracht docs <topic>` (served by the newly installed CLI).
 
 ## Step 6: Verification ladder
 
-Run in order; stop and fix at the first failure:
+Run in order through the package manager (`pnpm exec pracht`, `npx pracht`);
+fix and rerun from the top at the first failure. With `pracht dev-mcp`
+registered, its `doctor` and `verify` tools are equivalent.
 
 ```bash
-pracht doctor --json          # wiring still valid
-pracht typegen --check        # generated route types up to date?
-pracht typegen                # regenerate if --check failed or routes changed
-pracht verify --json          # framework-aware checks
-pnpm typecheck                # both tsconfig programs, if the app has the script
-pracht build                  # full production build (budgets included)
-pnpm test                     # the app's own suite
+pracht doctor --json          # also act on warnings: old scaffolds learn config changes here
+pracht typegen                # only if src/pracht.d.ts or src/pracht-routes.ts exists
+pracht typegen --check        # same condition
+pracht verify --json
+pracht build
 ```
 
-`pracht doctor`, `verify`, and `typegen --check` exit non-zero on failure, so
-they gate CI cleanly. Act on doctor *warnings* too: `pnpm up` never touches
-files `create-pracht` wrote, so a warning is how an older scaffold learns it
-needs a config change — for example adding `"src/**/*.d.ts"` to the
-`include` of `tsconfig.client.json`, without which typed route hooks are
-`unknown` in client code and `<Link route>` accepts any string.
+Then the project's `typecheck` and `test` scripts **if they exist** (read
+`package.json`); a missing script is reported as "no coverage", not a
+failure. Finally confirm a single core: the "who resolves core" command must
+show exactly one version.
 
-## Step 7: Rollback note
+If the user agreed to commits, commit the upgrade and its fixes as one commit.
 
-If the ladder cannot be made green, roll back rather than shipping a
-half-upgrade:
+## Step 7: Rollback
 
-```bash
-git revert --no-edit <upgrade-commit>          # committed upgrade
-git apply -R --index ../pracht-upgrade.patch   # recorded patch
-pnpm install
-```
+If the ladder cannot be made green, ask, then undo the whole family — never
+one package (that recreates the Step 2 peer conflicts):
 
-Both undo only the upgrade's own changes; never `git restore` or
-`git checkout --` whole files, which also erases the user's edits to them. If
-the reverse patch does not apply cleanly, stop and ask. Then `git stash pop`
-if Step 5 stashed.
+| State | Undo | Confirm |
+| --- | --- | --- |
+| Committed | `git revert --no-edit <upgrade-commit>` | `git diff --stat <baseline> HEAD` prints nothing |
+| Uncommitted | `git stash push -u -m pracht-upgrade-attempt` (keeps it recoverable) | `git rev-parse HEAD` is `<baseline>`; `git status --porcelain` prints nothing |
 
-Because internal ranges stop at the minor, a *partial* rollback (one package
-back, the rest forward) hits the peer conflicts or duplicate core from Step 2 —
-roll the whole family back together.
+Then run the install row. If the user stashed in Step 5, restore it last —
+after a rollback or a successful upgrade: find `pre-pracht-upgrade` in
+`git stash list` and `git stash pop --index stash@{<n>}`. Never `git restore`, `git checkout --`, or
+`git reset --hard` user files.
 
 ## Rules
 
-1. Never mix `@pracht/*` versions from different release waves — upgrade and
-   roll back the family as a unit, and verify with `pnpm why @pracht/core`.
-2. Read changelogs before installing, not after something breaks.
-3. Never apply a breaking-change migration without explicit user confirmation
-   via `AskUserQuestion`.
-4. Treat 0.x minor bumps as potentially breaking.
-5. Do not hand-edit lockfiles; let the package manager resolve.
+1. Upgrade and roll back the `@pracht/*` family as a unit.
+2. Never apply a breaking migration without `AskUserQuestion` confirmation.
+3. Never hand-edit lockfiles.
 
 $ARGUMENTS

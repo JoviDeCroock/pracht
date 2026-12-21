@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   detectAdapterTarget,
+  forwardStopSignals,
   normalizeAdapterTarget,
   resolveWranglerBin,
 } from "../src/commands/preview.ts";
@@ -128,5 +131,22 @@ describe("resolveWranglerBin", () => {
   it("returns null when wrangler is not installed anywhere", () => {
     const root = makeTempDir("pracht-preview-missing-");
     expect(resolveWranglerBin(root, { PATH: makeTempDir("pracht-preview-empty-") })).toBe(null);
+  });
+});
+
+describe("forwardStopSignals", () => {
+  it("stops the server when preview itself is sent SIGTERM", async () => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    const target = new EventEmitter();
+    const stop = forwardStopSignals(child, target);
+    const closed = new Promise<NodeJS.Signals | null>((resolve) =>
+      child.on("close", (_code, signal) => resolve(signal)),
+    );
+
+    target.emit("SIGTERM", "SIGTERM");
+
+    expect(await closed).toBe("SIGTERM");
+    stop();
+    expect(target.listenerCount("SIGTERM")).toBe(0);
   });
 });

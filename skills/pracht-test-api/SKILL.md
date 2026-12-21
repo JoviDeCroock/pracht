@@ -1,12 +1,12 @@
 ---
 name: pracht-test-api
-version: 1.2.1
+version: 1.3.1
 description: |
-  Generate Vitest tests for every handler in `src/api/` that build a `Request`,
-  call the handler directly, and assert on the `Response` without starting a
-  server.
-  Use for "test my API routes", "scaffold API tests", "add tests for this
-  endpoint".
+  Generate Vitest tests for every handler in `src/api/`: build the request with
+  `@pracht/test`, call the exported method handler directly (plain or
+  `defineApi()`), run API middleware in-process, and assert on the `Response`
+  without starting a server. Use for "test my API routes", "scaffold API
+  tests", "add tests for this endpoint".
 allowed-tools:
   - Bash
   - Read
@@ -19,138 +19,129 @@ allowed-tools:
 
 # Pracht Test API
 
-pracht API handlers are plain functions: `(args: ApiRouteArgs) => Response |
-Promise<Response>` (`ApiRouteArgs` is `BaseRouteArgs` with `route` narrowed
-to `ResolvedApiRoute`). They test cleanly in Vitest without booting the
-framework.
+Tests call each exported handler (plain or `defineApi()`) directly with
+`createApiArgs()`; both resolve to a `Response`.
 
-## Step 1: Confirm Vitest is installed
+## Step 1: Preconditions
 
-If the project has no `vitest` dependency, run `scaffold-tests` first (or
-prompt the user to). This skill does not handle Vitest setup.
+| Check | If not |
+| ----- | ------ |
+| `vitest` in `package.json` | Run `/scaffold-tests` first, or tell the user |
+| `@pracht/test` in `devDependencies` | Install it with the lockfile's package manager |
+| `vitest.config.*` does not enable `test.browser` for `*.test.ts` | Add a Node project for `src/api/**/*.test.ts` under `test.projects`, after showing the user the diff |
 
-## Step 2: Enumerate API handlers
+## Step 2: Inventory
 
-MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `generate_*`, `doctor`, and `verify` tools to the CLI.
+MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*` and `verify` tools to the CLI.
 
 ```bash
 pracht inspect api --json
 ```
 
-For each entry, capture: `path` (URL), `file` (source path), and the exported
-`methods` (e.g., `["GET", "POST"]`). Note: `methods` only lists named HTTP
-method exports — a default-export dispatcher yields `methods: []`, never
-`["default"]`. Current `@pracht/cli` versions also report a
-`hasDefaultHandler` boolean; use it when present. If the field is absent
-(older CLI) and `methods` is empty, fall back to the grep in Step 7 to detect
-a default dispatcher.
+Ask which subset to cover, or take paths from `$ARGUMENTS`. Then **read each
+handler file**: tests follow what the handler does, never the method name.
 
-Ask the user which subset to scaffold or accept paths via `$ARGUMENTS`.
+| Read | Decides |
+| ---- | ------- |
+| Its parameter list | Zero parameters (`export function GET()`) → call `GET()`; otherwise pass args |
+| `defineApi({ body / query / params })` schema | Valid input and the `422` case |
+| `request.json()` vs `request.formData()` | `createApiArgs({ body: {…} })` vs `submitForm()` |
+| Its own status codes and `context.*` reads | Expected statuses, the `context` fixture to pass |
+| `defineApp({ api: { middleware } })` in the manifest | Whether to add a middleware test (Step 4) |
 
-## Step 3: Generate one test per handler file
+## Step 3: One test file per handler file
 
-Place tests next to the handler with `.test.ts` suffix
-(`src/api/users/[id].test.ts`). Use `createApiArgs()` from `@pracht/test`
-(add it as a dev dependency if missing) to construct `ApiRouteArgs`:
+Write `src/api/<file>.test.ts` beside the handler (or follow the project's
+`__tests__/` convention). Never overwrite a test file: write
+`<file>.generated.test.ts` and tell the user to merge.
 
 ```ts
+import type { ApiValidationErrorBody } from "@pracht/core";
 import { describe, it, expect } from "vitest";
-import { createApiArgs, readJson } from "@pracht/test";
-import { GET, POST /* import only what the handler exports */ } from "./<file>";
+import { createApiArgs, readJson, submitForm } from "@pracht/test";
+import { GET, POST } from "./items"; // only what the file exports
 
-describe("<METHOD> <api-path>", () => {
-  it("returns 200 on a valid request", async () => {
-    const res = await GET(createApiArgs({ url: "<api-path>" }));
-    expect(res).toBeInstanceOf(Response);
+describe("/api/items", () => {
+  it("GET lists items", async () => {
+    const res = await GET(createApiArgs({ url: "/api/items?page=2" }));
     expect(res.status).toBe(200);
+    expect(await readJson(res)).toEqual({ items: [], page: 2 });
+  });
+
+  it("POST creates from a JSON body", async () => {
+    const res = await POST(createApiArgs({ url: "/api/items", method: "POST", body: { name: "Pracht" } }));
+    expect(res.status).toBe(201);
+  });
+
+  it("POST rejects invalid input", async () => {
+    const res = await POST(createApiArgs({ url: "/api/items", method: "POST", body: { name: "" } }));
+    expect(res.status).toBe(422);
+    expect((await readJson<ApiValidationErrorBody>(res)).error).toBe("validation");
   });
 });
 ```
 
-Pass `params` for dynamic segments, `body` for JSON payloads (plain objects
-are JSON-encoded with the right `Content-Type`), and use `submitForm()` for
-form-encoded/multipart POSTs — it drives the same `FormData` parsing path
-`defineApi()` uses.
+Cases per exported method:
 
-## Step 4: Generate method-specific cases
+| Handler | Success case | Failure case |
+| ------- | ------------ | ------------ |
+| `defineApi()` with a schema | Input that satisfies the schema → the status the handler returns | Input violating one required field → `422`, body `error: "validation"` |
+| Plain handler reading JSON | `createApiArgs({ method, body: {…} })` with the fields it reads → its status | Only the branches the handler itself codes (e.g. its own `400`) |
+| Plain handler reading a form | `submitForm(POST, { field: "…" })` | Same rule |
+| `GET` | Exact status plus the real keys in `toEqual` / `toMatchObject` | — |
+| `HEAD` / `OPTIONS` | Status, empty body; for `OPTIONS` the `allow` header | — |
+| `default` export | One test per `request.method` branch no named export takes, calling `default` with `method` set | Its own fallback status |
+| Handler gated on `context.user` or a signed header | Pass the context or a header signed with a `vi.stubEnv` secret | Omit it → the handler's own `401`/`403` |
 
-For each exported method, emit the smallest realistic case:
+Rules for every case:
 
-| Method  | Default case                                                    |
-| ------- | --------------------------------------------------------------- |
-| `GET`   | Plain GET → `expect(res.status).toBeLessThan(400)`              |
-| `POST`  | POST with empty `FormData` → assert validation behavior         |
-| `PUT`   | PUT with JSON body → assert 200 or auth-required (401/403)      |
-| `PATCH` | PATCH with partial body → assert 200 or 422                     |
-| `DELETE`| DELETE on a real-shaped path → assert 200/204 or 401            |
+- Always set `method`; `createApiArgs` otherwise picks `POST` with a `body`,
+  else `GET`.
+- Dynamic segments: concrete URL and matching `params`
+  (`createApiArgs({ url: "/api/users/u-1", params: { id: "u-1" } })`); add
+  `route: { path: "/api/users/:id" }` if the handler reads `route`.
+- A handler that `throw`s a `Response` (`throw redirect(…)`): call it through
+  `runMiddleware([], args, () => POST(args))`, which resolves the throw as
+  dispatch does.
+- Writes go to a `vi.mock`ed store module or an isolated test store, never a
+  real database.
+- A case whose expectation the handler does not determine (an external DB
+  result, an unknown fixture) becomes `it.todo("…")` with the reason; never
+  `expect.objectContaining({})` or a status range.
+- Background work: `await args.flushWaitUntil()` before asserting its effect.
 
-For dynamic segments (`[id].ts` → `/api/users/:id`), pick a placeholder param
-(e.g., `id: "test-1"`) and pass it via `params`. Surface in the report that
-the user may need to provide a real fixture.
+## Step 4: API middleware
 
-## Step 5: Detect auth-gated APIs
-
-API routes do NOT appear in `pracht inspect routes --json` (that report
-covers page routes only) and `pracht inspect api --json` has no middleware
-field. API middleware is the single global list configured as
-`defineApp({ api: { middleware: [...] } })` — read the manifest source
-(`src/routes.ts` or wherever `defineApp` lives) to see whether an auth
-middleware is in that list. If it is, scaffold an extra test:
+Direct calls skip `api.middleware` and the default-on same-origin check. When
+the manifest lists API middleware, add one test that runs the chain in front
+of the handler:
 
 ```ts
-it("rejects unauthenticated requests", async () => {
-  const res = await POST(createApiArgs({ url: "<api-path>", method: "POST" }));
-  expect([401, 403, 302]).toContain(res.status);
+import { expect, it, vi } from "vitest";
+import { createApiArgs, runMiddleware } from "@pracht/test";
+import { middleware as auth } from "../middleware/auth";
+import { POST } from "./items";
+
+it("POST without a session is rejected by the API middleware", async () => {
+  vi.stubEnv("SESSION_SECRET", "test-secret-at-least-16-chars"); // if the storage reads it
+  const args = createApiArgs({ url: "/api/items", method: "POST", body: { name: "x" } });
+  const res = await runMiddleware([auth], args, () => POST(args));
+  expect(res.status).toBe(401);
 });
 ```
 
-Note: middleware does NOT run when calling the handler directly — this test
-verifies the handler's own defense if it has one. If the only defense is
-middleware, mention that in the report and recommend an integration test that
-goes through the framework's request pipeline (out of scope for this skill).
-The same applies to the framework's built-in CSRF check: `requireSameOrigin`
-(on by default) rejects cross-origin state-changing API requests in the real
-pipeline but never runs in direct-invocation tests.
+Pass middleware in manifest order and assert the status its code returns
+(`requireSession`: `401`). Pages-router apps have no API middleware.
 
-## Step 6: Validate JSON shape
-
-For handlers that return `Response.json(...)`, generate:
-
-```ts
-it("returns JSON with the expected keys", async () => {
-  const res = await GET(createApiArgs({ url: "<api-path>" }));
-  expect(res.headers.get("content-type")).toMatch(/application\/json/);
-  const body = await readJson(res);
-  expect(body).toEqual(expect.objectContaining({ /* fill in */ }));
-});
-```
-
-## Step 7: Default-handler dispatchers
-
-If the handler exports `default` (one function dispatching on
-`request.method`), generate a test per HTTP method the handler appears to
-support (grep for `request.method ===` patterns inside the file).
-
-## Step 8: Run
+## Step 5: Run
 
 ```bash
-pnpm test
+npx vitest run src/api        # or the project's `test` script
 pracht verify --json
 ```
 
-Report passes/failures. Mark generated assertions as TODO so the user knows
-to tighten them.
-
-## Rules
-
-1. Use `pracht inspect api --json` as the inventory — do not glob.
-2. Only import methods the handler actually exports; otherwise the test fails
-   to load.
-3. Direct-handler invocation skips middleware AND the default-on
-   `requireSameOrigin` CSRF check. Be explicit in the report.
-4. Test files live next to handlers with `.test.ts` suffix unless the
-   project already uses a `__tests__/` convention (detect and match).
-5. Never overwrite existing test files; emit a `.next.test.ts` and tell the
-   user to merge.
+Fix tests that fail because of a wrong expectation; report tests that fail
+because the handler is wrong instead of changing the assertion. Report files
+written, cases per handler, and `it.todo` items with reasons.
 
 $ARGUMENTS

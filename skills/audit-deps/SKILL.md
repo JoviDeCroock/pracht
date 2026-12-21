@@ -1,9 +1,10 @@
 ---
 name: audit-deps
-version: 1.1.1
+version: 1.2.4
 description: |
   Run a dependency vulnerability audit and map each advisory to the pracht
-  routes, loaders, middleware, and API handlers that import the package.
+  routes, loaders, middleware, API handlers, and capabilities that import the
+  package.
   Use for "audit deps", "scan for CVEs", "npm audit", "which routes use this
   vulnerable package".
 allowed-tools:
@@ -15,121 +16,126 @@ allowed-tools:
 
 # Pracht Audit Deps
 
-`npm audit` (or `pnpm audit`) gives you a list of vulnerable packages. This
-skill goes one step further: for each advisory, it tells you **which routes
-and APIs touch the vulnerable code path** so you can prioritize and write
-targeted regression tests after upgrading.
+Report only — never install, update, or edit a lockfile.
 
-Prerequisites: `pracht inspect` requires a vite config that registers the
-pracht plugin.
+Prerequisites: a vite config that registers the pracht plugin. Run `pracht`
+through the project's package manager (`npx pracht …`, `pnpm exec pracht …`)
+from the app root.
 
 ## Step 1: Run the audit
 
-Detect the package manager from the lockfile in repo root; for yarn,
-disambiguate Classic vs Berry via the `packageManager` field in
-`package.json` (fall back to `yarn --version`):
+Run the audit at the nearest lockfile above the app root (in a workspace, the
+workspace root). For `yarn.lock`, read
+`packageManager` in `package.json` (fall back to `yarn --version`).
 
-| Lockfile             | Manager        | Command                          |
-| -------------------- | -------------- | -------------------------------- |
-| `pnpm-lock.yaml`     | pnpm           | `pnpm audit --json`              |
-| `package-lock.json`  | npm            | `npm audit --json`               |
-| `yarn.lock`          | yarn Classic (`yarn@1.x`) | `yarn audit --json`   |
-| `yarn.lock`          | yarn Berry (`yarn@2+`)    | `yarn npm audit --json --recursive` |
-| `bun.lockb` / `bun.lock` | bun        | `bun audit --json` (if available; otherwise note as gap) |
+| Lockfile | Manager | Audit | Why |
+| -------- | ------- | ----- | --- |
+| `pnpm-lock.yaml` | pnpm | `pnpm audit --json` | `pnpm why <pkg>` |
+| `package-lock.json` | npm | `npm audit --json` | `npm ls <pkg>` |
+| `yarn.lock` | yarn Classic (`1.x`) | `yarn audit --json` (one JSON object per line; keep `type: "auditAdvisory"`) | `yarn why <pkg>` |
+| `yarn.lock` | yarn Berry (`2+`) | `yarn npm audit --json --recursive` | `yarn why <pkg>` |
+| `bun.lock` / `bun.lockb` | bun | `bun audit --json`; if the command is missing, report the gap and stop | `bun pm ls --all` |
 
-Capture the JSON. Track each advisory: package, severity, range, fixed-in.
+A non-zero exit means advisories only when stdout holds the manager's report;
+an `error` object or no JSON means the audit failed — report that, not a
+clean result. Record per advisory: package, installed version(s),
+advisory severity, vulnerable range, patched range, id/CVE, and the
+vulnerable function if the advisory names one.
 
-## Step 2: Resolve "which package depends on the vulnerable one"
+## Step 2: Find the direct dependency
 
-For transitive vulns, the direct importer matters more than the leaf. Use the
-package manager:
+Take the dependency chain from the audit output (pnpm
+`advisories[*].findings[].paths`, npm `vulnerabilities[*].via`/`effects`), or
+from the Why column. The first package in the chain that the app's
+`package.json` lists is the direct dependency. In a workspace, drop
+advisories whose chain never reaches this app's `package.json`.
 
-```bash
-pnpm why <package>
-# or
-npm ls <package>
-```
-
-Capture the dependency chain. The first non-pracht-internal direct dependency
-is the one the user owns.
-
-## Step 3: Map to routes/APIs
+## Step 3: Map to runtime roots
 
 MCP: if `pracht dev-mcp` is registered, prefer its `inspect_*`, `doctor`, and `verify` tools to the CLI.
 
-For each direct dependency identified in step 2:
+```bash
+pracht inspect routes --json
+pracht inspect api --json
+pracht inspect capabilities --json
+pracht inspect build --json    # build.adapterTarget
+```
 
-1. Grep `src/` for `import .* from "<dep>"` and `require("<dep>")`.
-2. Classify each hit file against the resolved graph — do NOT classify by
-   directory convention (pages mode uses a configurable `pagesDir`, and app
-   layout is not fixed). From `pracht inspect routes --json`, match the hit
-   against each route's `file`, `loaderFile`, and `shellFile`; resolve
-   `middleware` names to files via the `defineApp({ middleware })` map in the
-   manifest. From `pracht inspect api --json`, match against each API route's
-   `file`.
-3. A hit that matches none of those is a shared module — trace its importers
-   upward until you reach a route, loader, shell, middleware, or API file
-   from the graph.
+Build the root set, each with its execution phase:
 
-This produces a "blast radius" per advisory.
+| Root | From | Phase |
+| ---- | ---- | ----- |
+| route `file`, `loaderFile`, `shellFile` (also `notFound`) | `inspect routes` | `getStaticPaths` → build; `loader` on an `ssg` route → build, plus server request unless `build.adapterTarget` is `static`; other `loader`s → server request; component → server render (build when `build.adapterTarget` is `static`), plus client when `hydrationEffective` is `"full"` |
+| `root` (document root module) | `inspect routes` | server request, plus client for every export but `dehydrate` |
+| middleware names in `routes[].middleware`, `notFound.middleware`, capabilities' `middleware`, and `defineApp({ api: { middleware } })` | pages mode: `pages` = `<pagesDir>/_middleware.{ts,tsx,js,jsx}`; manifest: resolve each name through the `defineApp({ middleware })` map | server request |
+| API `file` | `inspect api` | server request |
+| capability `source` | `inspect capabilities` | server request (`transports` says who can call it) |
+| modules in `pracht({ serverIslandsDir })` (default `src/server-islands/`) | glob | server request |
+| modules in `pracht({ islandsDir })` (default `src/islands/`) | glob | server render, client |
+| `vite.config.*`, `scripts/`, test files | glob | build/dev only |
 
-## Step 4: Categorize urgency
+Find importers of the direct dependency (and of the vulnerable package, when
+the app imports it directly) across the app, excluding `node_modules` and
+`dist`:
 
-For each advisory, score:
+```bash
+rg -n "(\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)['\"]<dep>(/[^'\"]*)?['\"]" \
+  --glob '!node_modules' --glob '!dist' .
+```
 
-| Factor                                  | Weight |
-| --------------------------------------- | ------ |
-| Advisory severity (`critical`/`high`/`moderate`/`low`) | base |
-| Reachable from a request handler        | +1 tier |
-| Reachable from an unauthenticated route | +1 tier |
-| Reachable only from build scripts / dev tools | -1 tier |
+Skip `import type` lines. For each hit file that is not a
+root, find its importers (`rg` for the module's path without extension, and
+its `resolve.alias`/tsconfig `paths` spelling) and repeat until every chain
+ends at a root. Record the imported symbols and the export that uses them;
+phase a mixed module by that export.
 
-Build scripts that never ship to runtime (e.g., a Vite plugin used only at
-build time) are lower priority than a package imported into a production
-loader.
+## Step 4: Severity
+
+`Reached` = an import chain ends at a server-request, server-render, or client
+root (route and shell components render on the server in every hydration mode).
+`Ungated` = at least one reaching route or API has no Gate (per
+`/audit-auth`), or the capability is exposed over a transport without one.
+
+| Advisory severity | Reached, ungated | Reached, gated only | Build/dev only | No importer found |
+| ----------------- | ---------------- | ------------------- | -------------- | ----------------- |
+| critical, high | `error` | `error` | `warn` | `info` |
+| moderate | `warn` | `info` | `info` | `info` |
+| low | `info` | `info` | `info` | `info` |
+
+When the vulnerable package is a direct dependency, the advisory names a
+function, and no hit imports or calls it, lower the result one level (say
+so). Label every mapping `import evidence`.
 
 ## Step 5: Report
-
-Report severity is the primary scale — `error` (critical/high reachable from
-runtime), `warn` (moderate, or high but build-time only), `info` (low, or
-unreachable) — with the advisory's own severity as a secondary column:
 
 ```
 ## error
 
-- <pkg> @ <version> — advisory: <severity> — <CVE>
-  Direct importer: <dep>
-  Reachable from:
-    - GET  /api/users          (src/api/users.ts)
-    - SSR  /dashboard          (src/routes/dashboard.tsx → src/server/db.ts)
-  Fix: upgrade to <range>
-  Test after upgrade: <list of routes/APIs above>
+- <pkg> @ <installed> — advisory: <severity> — <id/CVE> — patched: <range>
+  Direct dependency: <dep> (chain: <dep> > … > <pkg>)
+  Reached from:
+    - SSR  /dashboard  loader   server  (src/routes/dashboard.tsx → src/server/db.ts)
+    - capability notes.search   http,mcp (src/capabilities/notes.ts)
+  Fix: <Step 6 row>
+  Retest: the routes, APIs, and capabilities above
 ```
 
-End with a one-line verdict: `N critical, N high, N moderate, N low — N
-reachable from runtime`.
+End with: `N critical, N high, N moderate, N low — N reached at runtime`. With
+zero advisories, report the direct dependency count and lockfile age
+(`git log -1 --format=%cr -- <lockfile>`).
 
-## Step 6: Recommend the upgrade
+## Step 6: Recommended fix
 
-This skill is report-only — do not run any install or upgrade command. For
-each fix:
+| Situation | Recommend |
+| --------- | --------- |
+| Direct dependency; a release inside its declared range fixes it | update it: `pnpm up <dep>`, `npm update <dep>`, `yarn upgrade <dep>` (Classic), `yarn up <dep>` (Berry), `bun update <dep>` |
+| Direct dependency; fix only in a new major | read its changelog and plan the migration |
+| Transitive; a newer release of the direct dependency pulls the fix | update the direct dependency |
+| Transitive; no such release yet | an override: npm `overrides`, pnpm `pnpm.overrides` (or `overrides` in `pnpm-workspace.yaml`), yarn `resolutions`, bun `overrides` — and retest that the parent works with it |
+| Chain runs through `@pracht/*` | `/upgrade-pracht` to a release with the fix; an override until one exists |
 
-- If the direct dependency has a non-breaking range covering the fix:
-  recommend running `pnpm up <dep>` (or the equivalent for the detected
-  package manager).
-- If a major bump is required: link to the package's CHANGELOG and recommend
-  a deliberate migration.
-- Recommend running `pnpm test` and the route-targeted tests derived from
-  step 3 after any upgrade.
-
-## Rules
-
-1. Always determine the direct importer; transitive-only output is unhelpful.
-2. Distinguish runtime vs. build-time exposure — they have very different
-   urgency.
-3. Do not run any upgrade; propose commands only. The user applies them.
-4. If the audit tool reports zero advisories, still note the package counts
-   and lockfile age — staleness is a precursor to advisories.
-5. Cross-reference with `pre-deploy` before shipping any post-upgrade build.
+After the user applies a fix: re-run the Step 1 audit to confirm the advisory
+is gone, then the project's test script with the detected manager and the
+Retest list.
 
 $ARGUMENTS

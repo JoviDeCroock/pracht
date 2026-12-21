@@ -271,7 +271,7 @@ Every redirect destination is checked against the same allowlist.
 | ------ | ----- |
 | Node | Set the same trusted origin on `nodeAdapter({ canonicalOrigin })` and `createImageHandler({ localOrigin })`, then use the default loader |
 | Cloudflare Workers | Use `cloudflareLoader`; `sharp` does not run in Workers |
-| Vercel | Use `vercelLoader` and keep Vercel's `images.sizes` aligned with your breakpoints |
+| Vercel | `vercelLoader` needs an `images` entry in `.vercel/output/config.json`, which the adapter does not write yet; use `passthroughLoader` with `?pracht` static variants |
 | Netlify | Use `netlifyLoader` and configure `images.remote_images` for remote sources |
 | Static hosting | Use `passthroughLoader` so images render without an optimization backend |
 
