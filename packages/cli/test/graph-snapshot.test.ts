@@ -13,6 +13,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   diffGraphSnapshots,
+  effectiveMiddlewareChains,
   formatPlanMarkdown,
   formatPlanText,
   GRAPH_SNAPSHOT_VERSION,
@@ -44,8 +45,21 @@ function makeRoute(path: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
-function makeSnapshot(overrides: Partial<GraphSnapshot> = {}): GraphSnapshot {
-  return {
+interface MiddlewareOverrides {
+  /** `api.middleware`. */
+  apiMiddleware?: string[];
+  notFoundMiddleware?: string[];
+  /** Name → module; every other name resolves to `./middleware/<name>.ts`. */
+  registry?: Record<string, string>;
+}
+
+/**
+ * A snapshot whose `middlewareChains` are derived the way the live graph
+ * derives them, from the routes' and capabilities' own middleware lists.
+ */
+function makeSnapshot(overrides: Partial<GraphSnapshot> & MiddlewareOverrides = {}): GraphSnapshot {
+  const { apiMiddleware, notFoundMiddleware, registry, ...rest } = overrides;
+  const snapshot: GraphSnapshot = {
     prachtGraphVersion: GRAPH_SNAPSHOT_VERSION,
     mode: "manifest",
     routes: [],
@@ -55,8 +69,26 @@ function makeSnapshot(overrides: Partial<GraphSnapshot> = {}): GraphSnapshot {
     mcpAuthenticated: false,
     mcpAuth: null,
     constraints: [],
-    ...overrides,
+    ...rest,
   };
+  if (rest.middlewareChains) return snapshot;
+  const names = [
+    ...(apiMiddleware ?? []),
+    ...(notFoundMiddleware ?? []),
+    ...snapshot.routes.flatMap((route) => route.middleware),
+    ...snapshot.capabilities.flatMap((capability) => capability.middleware),
+  ];
+  const chains = effectiveMiddlewareChains({
+    registry: {
+      ...Object.fromEntries(names.map((name) => [name, `./middleware/${name}.ts`])),
+      ...registry,
+    },
+    apiMiddleware,
+    routes: snapshot.routes,
+    notFound: { middleware: notFoundMiddleware },
+    capabilities: snapshot.capabilities,
+  });
+  return Object.keys(chains).length > 0 ? { ...snapshot, middlewareChains: chains } : snapshot;
 }
 
 describe("normalizeGraphSnapshot", () => {
@@ -266,10 +298,21 @@ describe("diffGraphSnapshots", () => {
         path: "/dashboard",
         changes: [
           { field: "render", from: "ssr", to: "spa" },
-          { field: "middleware", from: ["auth"], to: ["auth", "audit"] },
           { field: "streaming", from: null, to: true },
           { field: "markdown", from: null, to: true },
         ],
+      },
+    ]);
+    // Middleware is compared as the route's effective chain.
+    expect(diff.middlewareChanges).toEqual([
+      {
+        entry: "route /dashboard",
+        from: [{ name: "auth", module: "./middleware/auth.ts" }],
+        to: [
+          { name: "auth", module: "./middleware/auth.ts" },
+          { name: "audit", module: "./middleware/audit.ts" },
+        ],
+        loosened: false,
       },
     ]);
   });
@@ -339,8 +382,7 @@ describe("plan formatters", () => {
     expect(text).toContain("+ route /pricing");
     expect(text).toContain("render=isg");
     expect(text).toContain("shell=public");
-    expect(text).toContain("~ route /dashboard");
-    expect(text).toContain("middleware: [auth] → [auth, audit]");
+    expect(text).toContain("~ middleware route /dashboard  [auth] → [auth, audit]");
   });
 
   it("formats markdown with a diff fence and summary", () => {
@@ -350,7 +392,7 @@ describe("plan formatters", () => {
     });
 
     expect(markdown).toContain("### App graph changes (base: `origin/main`)");
-    expect(markdown).toContain("1 added, 1 changed.");
+    expect(markdown).toContain("1 added, 1 middleware chain change.");
     expect(markdown).toContain("```diff");
     expect(markdown).toContain("+ route /pricing");
     expect(markdown).toMatch(/\(4\.\dkb gz \/ 25\.0kb limit\)/);
@@ -600,11 +642,11 @@ describe("capability diff", () => {
   it("flags middleware being dropped", () => {
     const diff = diffCapability({ middleware: [] });
 
-    expect(diff.capabilityChanges[0]).toMatchObject({
-      kind: "middleware-removed",
-      severity: "warn",
-    });
-    expect(diff.capabilityChanges[0].detail).toContain("auth");
+    expect(diff.capabilityChanges).toEqual([]);
+    expect(diff.middlewareChanges).toEqual([
+      expect.objectContaining({ entry: "capability notes.search", loosened: true }),
+    ]);
+    expect(diff.widensAgentSurface).toBe(true);
   });
 
   it("flags a destructive capability being reclassified", () => {
@@ -751,79 +793,121 @@ describe("access config diff", () => {
     requireComponents: ["@method", "@path"],
   };
 
-  function plan(base: Partial<GraphSnapshot>, head: Partial<GraphSnapshot>) {
+  type Side = Partial<GraphSnapshot> & MiddlewareOverrides;
+
+  function plan(base: Side, head: Side) {
     const diff = diffGraphSnapshots(makeSnapshot(base), makeSnapshot(head));
     return { diff, text: formatPlanText(diff, { base: "origin/main" }) };
   }
 
   it("flags dropping, reordering or inserting ahead of API middleware, not appending", () => {
     const loosened = plan({ apiMiddleware: ["auth", "rateLimit"] }, { apiMiddleware: ["auth"] });
-    expect(loosened.diff.configChanges).toEqual([
-      { field: "api.middleware", from: ["auth", "rateLimit"], to: ["auth"] },
+    expect(loosened.diff.middlewareChanges).toEqual([
+      expect.objectContaining({ entry: "api", loosened: true }),
     ]);
     expect(loosened.diff.widensAgentSurface).toBe(true);
-    expect(loosened.text).toContain("! config api.middleware: [auth, rateLimit] → [auth]");
+    expect(loosened.text).toContain("! middleware api  [auth, rateLimit] → [auth]");
     expect(loosened.text).toContain("weakens a guard (! lines)");
 
     // A middleware that answers the request itself skips every guard after it.
     expect(
       plan({ apiMiddleware: ["auth", "audit"] }, { apiMiddleware: ["audit", "auth"] }).text,
-    ).toContain("! config api.middleware: [auth, audit] → [audit, auth]");
+    ).toContain("! middleware api  [auth, audit] → [audit, auth]");
     expect(plan({ apiMiddleware: ["auth"] }, { apiMiddleware: ["cache", "auth"] }).text).toContain(
-      "! config api.middleware: [auth] → [cache, auth]",
+      "! middleware api  [auth] → [cache, auth]",
     );
 
     const appended = plan({ apiMiddleware: ["auth"] }, { apiMiddleware: ["auth", "audit"] });
     expect(appended.diff.widensAgentSurface).toBe(false);
-    expect(appended.text).toContain("~ config api.middleware: [auth] → [auth, audit]");
+    expect(appended.text).toContain("~ middleware api  [auth] → [auth, audit]");
   });
 
-  it("flags a middleware name that now resolves to a different module", () => {
+  it("reports a repeated entry appended to a chain", () => {
+    const repeated = plan(
+      { apiMiddleware: ["auth", "audit"] },
+      { apiMiddleware: ["auth", "audit", "auth"] },
+    );
+    expect(repeated.diff.identical).toBe(false);
+    expect(repeated.diff.widensAgentSurface).toBe(false);
+    expect(repeated.text).toContain("~ middleware api  [auth, audit] → [auth, audit, auth]");
+  });
+
+  it("flags a chain entry that now runs a different module", () => {
     const swapped = plan(
-      { middlewareModules: { auth: "./middleware/auth.ts" } },
-      { middlewareModules: { auth: "./middleware/other.ts" } },
+      { apiMiddleware: ["auth"], registry: { auth: "./middleware/auth.ts" } },
+      { apiMiddleware: ["auth"], registry: { auth: "./middleware/other.ts" } },
     );
     expect(swapped.diff.widensAgentSurface).toBe(true);
     expect(swapped.text).toContain(
-      "! config middleware.auth: ./middleware/auth.ts → ./middleware/other.ts",
+      "! middleware api  [auth (./middleware/auth.ts)] → [auth (./middleware/other.ts)]",
     );
 
-    const registered = plan(
-      { middlewareModules: { auth: "./middleware/auth.ts" } },
-      { middlewareModules: { auth: "./middleware/auth.ts", cache: "./middleware/cache.ts" } },
-    );
-    expect(registered.diff.widensAgentSurface).toBe(false);
-    expect(registered.text).toContain("~ config middleware.cache: none → ./middleware/cache.ts");
+    // A registered name no chain runs is not part of any request.
+    const registered = plan({}, { registry: { cache: "./middleware/cache.ts" } });
+    expect(registered.diff.identical).toBe(true);
   });
 
-  it("flags loosening a route's or a capability's middleware chain", () => {
+  it("flags API middleware added ahead of a capability's own guard", () => {
+    const guarded = makeCapability({ middleware: ["auth"] });
+    const prepended = plan(
+      { capabilities: [guarded] },
+      { apiMiddleware: ["redirect"], capabilities: [guarded] },
+    );
+    // Appending to `api.middleware` is safe for API routes, but HTTP dispatch
+    // runs it ahead of the capability's own middleware.
+    expect(prepended.text).toContain("~ middleware api  [] → [redirect]");
+    expect(prepended.text).toContain(
+      "! middleware capability notes.search  [auth] → [redirect, auth]",
+    );
+    expect(prepended.diff.widensAgentSurface).toBe(true);
+
+    // A private capability is only invoked in-process, without `api.middleware`.
+    const internal = makeCapability({ middleware: ["auth"], transports: [], httpPath: null });
+    expect(
+      plan({ capabilities: [internal] }, { apiMiddleware: ["redirect"], capabilities: [internal] })
+        .diff.widensAgentSurface,
+    ).toBe(false);
+  });
+
+  it("flags loosening a route's, the notFound page's or a capability's middleware chain", () => {
     const route = plan(
       { routes: [makeRoute("/dashboard", { middleware: ["auth"] })] },
       { routes: [makeRoute("/dashboard", { middleware: [] })] },
     );
     expect(route.diff.widensAgentSurface).toBe(true);
-    expect(route.text).toContain("! route /dashboard  middleware: [auth] → []");
+    expect(route.diff.changedRoutes).toEqual([]);
+    expect(route.text).toContain("! middleware route /dashboard  [auth] → []");
     expect(
       plan(
         { routes: [makeRoute("/dashboard", { middleware: ["auth"] })] },
         { routes: [makeRoute("/dashboard", { middleware: ["auth", "audit"] })] },
       ).text,
-    ).toContain("~ route /dashboard  middleware: [auth] → [auth, audit]");
+    ).toContain("~ middleware route /dashboard  [auth] → [auth, audit]");
+
+    const notFound = plan({ notFoundMiddleware: ["auth"] }, {});
+    expect(notFound.diff.widensAgentSurface).toBe(true);
+    expect(notFound.text).toContain("! middleware notFound  [auth] → []");
 
     const reordered = plan(
       { capabilities: [makeCapability({ middleware: ["auth", "audit"] })] },
       { capabilities: [makeCapability({ middleware: ["audit", "auth"] })] },
     );
-    expect(reordered.diff.capabilityChanges).toEqual([
-      expect.objectContaining({ kind: "middleware-reordered", severity: "warn" }),
-    ]);
+    expect(reordered.text).toContain(
+      "! middleware capability notes.search  [auth, audit] → [audit, auth]",
+    );
     const inserted = plan(
       { capabilities: [makeCapability({ middleware: ["auth"] })] },
       { capabilities: [makeCapability({ middleware: ["cache", "auth"] })] },
     );
-    expect(inserted.diff.capabilityChanges).toEqual([
-      expect.objectContaining({ kind: "middleware-added", severity: "warn" }),
+    expect(inserted.diff.middlewareChanges).toEqual([
+      expect.objectContaining({ entry: "capability notes.search", loosened: true }),
     ]);
+
+    // An added or removed route is reported as such, not as a chain change.
+    expect(
+      plan({}, { routes: [makeRoute("/dashboard", { middleware: ["auth"] })] }).diff
+        .middlewareChanges,
+    ).toEqual([]);
   });
 
   it("flags turning off the API same-origin check", () => {
@@ -945,36 +1029,62 @@ describe("access config diff", () => {
   it("refuses to vouch for access changes against a baseline that predates them", () => {
     // Format 2 never recorded access config: its absence is not "no middleware".
     const diff = diffGraphSnapshots(
-      makeSnapshot({ prachtGraphVersion: 2 }),
+      { ...makeSnapshot(), prachtGraphVersion: 2 },
       makeSnapshot({ apiMiddleware: ["auth"] }),
     );
+    // Unknown is not widened: the plan says it cannot tell, not that it got looser.
     expect(diff).toMatchObject({
       accessUnrecorded: true,
       configChanges: [],
       identical: false,
-      widensAgentSurface: true,
+      middlewareChanges: [],
+      widensAgentSurface: false,
     });
-    expect(formatPlanText(diff, { base: "origin/main" })).toContain("! access baseline unrecorded");
-    expect(formatPlanMarkdown(diff, { base: "origin/main" })).toContain(
-      "! access baseline unrecorded",
-    );
+    const text = formatPlanText(diff, { base: "origin/main" });
+    expect(text).toContain("! access baseline unrecorded");
+    expect(text).toContain("Access changes are unknown: the baseline predates access recording.");
+    expect(text).not.toContain("weakens a guard");
+    const markdown = formatPlanMarkdown(diff, { base: "origin/main" });
+    expect(markdown).toContain("! access baseline unrecorded");
+    expect(markdown).toContain("**Access changes are unknown");
+    expect(markdown).not.toContain("weakens a guard");
     expect(diffGraphSnapshots(makeSnapshot(), makeSnapshot()).accessUnrecorded).toBe(false);
   });
 
-  it("counts access config changes in the markdown summary", () => {
-    const diff = diffGraphSnapshots(makeSnapshot({ apiMiddleware: ["auth"] }), makeSnapshot());
+  it("still compares route and capability middleware by name against an older baseline", () => {
+    const legacy = (middleware: string[]) => ({
+      ...makeSnapshot({ routes: [makeRoute("/dashboard", { middleware })] }),
+      middlewareChains: undefined,
+      prachtGraphVersion: 2,
+    });
+    const diff = diffGraphSnapshots(
+      legacy(["auth"]),
+      makeSnapshot({ routes: [makeRoute("/dashboard", { middleware: [] })] }),
+    );
+    expect(diff.middlewareChanges).toEqual([
+      expect.objectContaining({ entry: "route /dashboard", loosened: true }),
+    ]);
+    expect(diff.widensAgentSurface).toBe(true);
+  });
+
+  it("counts access config and middleware chain changes in the markdown summary", () => {
+    const diff = diffGraphSnapshots(
+      makeSnapshot({ apiMiddleware: ["auth"] }),
+      makeSnapshot({ apiRequireSameOrigin: false }),
+    );
     const markdown = formatPlanMarkdown(diff, { base: "origin/main" });
-    expect(markdown).toContain("1 access config change.");
+    expect(markdown).toContain("1 access config change, 1 middleware chain change.");
     expect(markdown).toContain(
       "⚠️ **This change widens what agents can reach or weakens a guard.**",
     );
-    expect(markdown).toContain("! config api.middleware: [auth] → []");
+    expect(markdown).toContain("! middleware api  [auth] → []");
   });
 
   it("writes only non-default settings and round-trips them", () => {
     const defaults = normalizeGraphSnapshot(
       makeSnapshot({
         apiMiddleware: [],
+        notFoundMiddleware: [],
         mcpAllowedOrigins: [],
         webBotAuth: { directories: [], keys: [], policy: "observe", requireComponents: [] },
       }),
@@ -987,10 +1097,16 @@ describe("access config diff", () => {
         apiRequireSameOrigin: false,
         confirmationMode: "human",
         mcpAllowedOrigins: ["https://a.example"],
-        middlewareModules: { auth: "./middleware/auth.ts" },
+        notFoundMiddleware: ["auth"],
+        routes: [makeRoute("/dashboard", { middleware: ["auth"] })],
         webBotAuth,
       }),
     );
+    expect(Object.keys(configured.middlewareChains ?? {})).toEqual([
+      "api",
+      "notFound",
+      "route /dashboard",
+    ]);
     expect(diffGraphSnapshots(configured, configured).identical).toBe(true);
 
     const root = mkdtempSync(join(tmpdir(), "pracht-access-snapshot-"));
@@ -1019,7 +1135,7 @@ describe("serializeAccessConfig", () => {
     expect(
       await serializeAccessConfig({
         agents: { webBotAuth: { policy: "observe" } },
-        api: { middleware: [], requireSameOrigin: true },
+        api: { requireSameOrigin: true },
       }),
     ).toEqual({});
   });
@@ -1038,15 +1154,12 @@ describe("serializeAccessConfig", () => {
           ],
         },
       },
-      api: { middleware: ["auth"], requireSameOrigin: false },
-      middleware: { auth: "./middleware/auth.ts" },
+      api: { requireSameOrigin: false },
     });
     expect(access).toMatchObject({
-      apiMiddleware: ["auth"],
       apiRequireSameOrigin: false,
       confirmationMode: "human",
       mcpAllowedOrigins: ["https://a.example", "https://b.example"],
-      middlewareModules: { auth: "./middleware/auth.ts" },
     });
     expect(access.webBotAuth?.keys).toEqual([
       { kid: expect.stringMatching(/^[\w-]{43}$/), x: KEY_B },
@@ -1061,6 +1174,77 @@ describe("serializeAccessConfig", () => {
       }),
     ).rejects.toThrow(
       "defineApp({ agents.webBotAuth.keys[1].x }) must be a 43-character base64url Ed25519 public key, got undefined.",
+    );
+  });
+
+  it("describes malformed key material without echoing it", async () => {
+    const secret = "not-a-key-but-maybe-a-secret";
+    const error = await serializeAccessConfig({
+      agents: { webBotAuth: { keys: [{ x: secret }] } },
+    }).catch((caught: unknown) => caught as Error);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(`got a string of length ${secret.length}.`);
+    expect((error as Error).message).not.toContain(secret);
+  });
+});
+
+describe("effectiveMiddlewareChains", () => {
+  const registry = { audit: "./middleware/audit.ts", auth: "./middleware/auth.ts" };
+  const capability = (overrides: Record<string, unknown> = {}) =>
+    makeCapability({
+      middleware: ["audit"],
+      ...overrides,
+    }) as GraphSnapshot["capabilities"][number];
+
+  it("records each entry point's chain in run order, with modules", () => {
+    expect(
+      effectiveMiddlewareChains({
+        registry,
+        apiMiddleware: ["auth"],
+        routes: [
+          { path: "/", middleware: [] },
+          { path: "/dashboard", middleware: ["auth", "audit"] },
+        ],
+        notFound: { middleware: ["audit"] },
+        capabilities: [
+          capability(),
+          capability({ name: "notes.internal", transports: [], httpPath: null }),
+          capability({ name: "notes.unread", middleware: [], unverifiedContract: true }),
+        ],
+      }),
+    ).toEqual({
+      api: [{ name: "auth", module: "./middleware/auth.ts" }],
+      "capability notes.internal": [{ name: "audit", module: "./middleware/audit.ts" }],
+      // HTTP and MCP dispatch run `api.middleware` ahead of the capability's own.
+      "capability notes.search": [
+        { name: "auth", module: "./middleware/auth.ts" },
+        { name: "audit", module: "./middleware/audit.ts" },
+      ],
+      notFound: [{ name: "audit", module: "./middleware/audit.ts" }],
+      "route /dashboard": [
+        { name: "auth", module: "./middleware/auth.ts" },
+        { name: "audit", module: "./middleware/audit.ts" },
+      ],
+    });
+  });
+
+  it("refuses a chain entry that does not resolve to a module path", () => {
+    expect(() =>
+      effectiveMiddlewareChains({
+        registry: { auth: undefined },
+        routes: [{ path: "/dashboard", middleware: ["auth"] }],
+      }),
+    ).toThrow(
+      "Cannot resolve the middleware chain of route /dashboard: defineApp({ middleware.auth }) is undefined, not a module path.",
+    );
+    expect(() =>
+      effectiveMiddlewareChains({ registry: { auth: "" }, notFound: { middleware: ["auth"] } }),
+    ).toThrow("the notFound page: defineApp({ middleware.auth }) is an empty string");
+    expect(() => effectiveMiddlewareChains({ registry, apiMiddleware: ["gone"] })).toThrow(
+      'Cannot resolve the middleware chain of api.middleware: "gone" is not registered',
+    );
+    expect(() => effectiveMiddlewareChains({ registry: {}, capabilities: [capability()] })).toThrow(
+      'capability "notes.search": "audit" is not registered',
     );
   });
 });

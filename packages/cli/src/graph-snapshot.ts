@@ -43,9 +43,10 @@ import { formatBytes } from "./bundle-report.js";
 export const GRAPH_SNAPSHOT_PATH = ".pracht/app-graph.json";
 export const GRAPH_SNAPSHOT_VERSION = 3;
 /**
- * The first format that records the app-level access config (`AccessSnapshot`).
- * A baseline written before it reads as "no middleware, default trust", so a
- * plan against it cannot tell whether those settings were loosened.
+ * The first format that records the app-level access config (`AccessSnapshot`)
+ * and the effective middleware chains. A baseline written before it reads as
+ * "no middleware, default trust", so a plan against it cannot tell whether
+ * those settings were loosened.
  */
 export const ACCESS_RECORDED_SNAPSHOT_VERSION = 3;
 
@@ -81,14 +82,10 @@ export interface WebBotAuthSnapshot {
 
 /**
  * The app-level access settings no route or capability entry carries, in
- * canonical form: unordered lists sorted, middleware chains in run order, and
- * every field left out while it has its default value.
+ * canonical form: unordered lists sorted and every field left out while it has
+ * its default value.
  */
 export interface AccessSnapshot {
-  /** The `middleware` registry: name → module, for every name a chain can run. */
-  middlewareModules?: Record<string, string>;
-  /** `api.middleware`, the chain every API route runs, in order. */
-  apiMiddleware?: string[];
   /** `api.requireSameOrigin`; present only when the check is turned off. */
   apiRequireSameOrigin?: false;
   /** `agents.mcp.allowedOrigins`. */
@@ -98,6 +95,21 @@ export interface AccessSnapshot {
   /** `agents.confirmation.mode`; present only when it is `"human"`. */
   confirmationMode?: "human";
 }
+
+/** One middleware a request runs: its registered name and the module behind it. */
+export interface MiddlewareChainEntry {
+  name: string;
+  module: string;
+}
+
+/**
+ * The middleware each request entry point runs, in run order, keyed by entry
+ * point: `route <path>` (group middleware included), `notFound`, `api` (every
+ * API route), and `capability <name>` (`api.middleware` first when the
+ * capability is served over HTTP or MCP, then its own). Empty chains are left
+ * out.
+ */
+export type MiddlewareChains = Record<string, MiddlewareChainEntry[]>;
 
 export interface GraphSnapshot extends AccessSnapshot {
   prachtGraphVersion: number;
@@ -119,6 +131,7 @@ export interface GraphSnapshot extends AccessSnapshot {
   mcpAuthenticated: boolean;
   /** Security-relevant OAuth policy; `null` when auth is disabled or from a legacy snapshot. */
   mcpAuth?: McpAuthSnapshot | null;
+  middlewareChains?: MiddlewareChains;
   constraints: RouteConstraint[];
 }
 
@@ -260,6 +273,13 @@ export async function resolveLiveGraphMetadata(
           mcpAuthenticated: !!serverModule.resolvedApp.agents?.mcp?.auth,
           mcpAuth: serializeMcpAuth(serverModule.resolvedApp.agents?.mcp?.auth),
           ...(await serializeAccessConfig(serverModule.resolvedApp)),
+          middlewareChains: effectiveMiddlewareChains({
+            registry: serverModule.resolvedApp.middleware,
+            apiMiddleware: serverModule.resolvedApp.api?.middleware,
+            routes: resolvedRoutes,
+            notFound: serverModule.resolvedApp.notFound,
+            capabilities,
+          }),
           constraints: serverModule.resolvedApp.constraints ?? [],
         }),
         loaderRoutePaths: new Set(
@@ -385,6 +405,7 @@ export function normalizeGraphSnapshot(snapshot: GraphSnapshot): GraphSnapshot {
     mcpAuthenticated: snapshot.mcpAuthenticated ?? false,
     mcpAuth: canonicalMcpAuth(snapshot.mcpAuth ?? null),
     ...canonicalAccess(snapshot),
+    ...withChains(canonicalMiddlewareChains(snapshot.middlewareChains)),
     constraints: snapshot.constraints ?? [],
   };
   return JSON.parse(JSON.stringify(normalized));
@@ -408,23 +429,21 @@ export async function serializeAccessConfig(app: {
       requireComponents?: readonly string[];
     };
   };
-  api?: { middleware?: readonly string[]; requireSameOrigin?: boolean };
-  middleware?: Record<string, unknown>;
+  api?: { requireSameOrigin?: boolean };
 }): Promise<AccessSnapshot> {
   const webBotAuth = app.agents?.webBotAuth;
   const keys = webBotAuth?.keys ?? [];
   keys.forEach((key, index) => {
     if (!key || typeof key !== "object" || !hasUsableStaticAgentKey(key)) {
+      // Never echo the value: it is key material, and this lands in CI logs.
       throw new Error(
         `defineApp({ agents.webBotAuth.keys[${index}].x }) must be a 43-character base64url ` +
-          `Ed25519 public key, got ${JSON.stringify((key as { x?: unknown } | null)?.x)}. ` +
+          `Ed25519 public key, got ${describeValueShape((key as { x?: unknown } | null)?.x)}. ` +
           "If it comes from an environment variable, set it before running this command.",
       );
     }
   });
   return canonicalAccess({
-    middlewareModules: app.middleware,
-    apiMiddleware: app.api?.middleware,
     apiRequireSameOrigin: app.api?.requireSameOrigin,
     mcpAllowedOrigins: app.agents?.mcp?.allowedOrigins,
     webBotAuth: webBotAuth && {
@@ -446,22 +465,102 @@ export async function serializeAccessConfig(app: {
  * erases the rest.
  */
 export function canonicalAccess(input: { [K in keyof AccessSnapshot]?: unknown }): AccessSnapshot {
-  const middlewareModules = Object.fromEntries(
-    Object.entries(asRecord(input.middlewareModules))
-      .filter((entry): entry is [string, string] => typeof entry[1] === "string")
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
-  );
-  const apiMiddleware = stringArray(input.apiMiddleware);
   const mcpAllowedOrigins = sortedUnique(stringArray(input.mcpAllowedOrigins));
   const webBotAuth = canonicalWebBotAuth(input.webBotAuth);
   return {
-    ...(Object.keys(middlewareModules).length > 0 ? { middlewareModules } : {}),
-    ...(apiMiddleware.length > 0 ? { apiMiddleware } : {}),
     ...(input.apiRequireSameOrigin === false ? { apiRequireSameOrigin: false as const } : {}),
     ...(mcpAllowedOrigins.length > 0 ? { mcpAllowedOrigins } : {}),
     ...(webBotAuth ? { webBotAuth } : {}),
     ...(input.confirmationMode === "human" ? { confirmationMode: "human" as const } : {}),
   };
+}
+
+/** The type or length of a value, for an error message that must not echo it. */
+function describeValueShape(value: unknown): string {
+  if (typeof value === "string") return `a string of length ${value.length}`;
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  return typeof value === "object" ? "an object" : typeof value;
+}
+
+/**
+ * The middleware each request entry point runs, as the runtime resolves it:
+ * route chains with group middleware already prepended, `api.middleware` for
+ * API routes, and `api.middleware` followed by the capability's own chain for
+ * a capability served over HTTP or MCP (both dispatch through the HTTP
+ * handler). A name that does not resolve to a module path is an error rather
+ * than a gap: dropped from the record, a guard the runtime skips would read
+ * as a guard removed on purpose — or not at all.
+ */
+export function effectiveMiddlewareChains(app: {
+  registry: Record<string, unknown> | undefined;
+  apiMiddleware?: readonly string[];
+  routes?: readonly { path: string; middleware?: readonly string[] }[];
+  notFound?: { middleware?: readonly string[] };
+  capabilities?: readonly Pick<
+    AppGraphCapability,
+    "middleware" | "name" | "transports" | "unverifiedContract"
+  >[];
+}): MiddlewareChains {
+  const registry = app.registry ?? {};
+  const resolveChain = (names: readonly string[], where: string): MiddlewareChainEntry[] =>
+    names.map((name) => {
+      if (!Object.prototype.hasOwnProperty.call(registry, name)) {
+        throw new Error(
+          `Cannot resolve the middleware chain of ${where}: "${name}" is not registered in ` +
+            "defineApp({ middleware }).",
+        );
+      }
+      const module = registry[name];
+      if (typeof module !== "string" || module === "") {
+        throw new Error(
+          `Cannot resolve the middleware chain of ${where}: defineApp({ middleware.${name} }) is ` +
+            `${typeof module === "string" ? "an empty string" : describeValueShape(module)}, not a ` +
+            "module path. If it comes from an environment variable, set it before running this command.",
+        );
+      }
+      return { name, module };
+    });
+
+  const api = resolveChain(app.apiMiddleware ?? [], "api.middleware");
+  const chains: MiddlewareChains = { api };
+  for (const route of app.routes ?? []) {
+    chains[`route ${route.path}`] = resolveChain(route.middleware ?? [], `route ${route.path}`);
+  }
+  chains.notFound = resolveChain(app.notFound?.middleware ?? [], "the notFound page");
+  for (const capability of app.capabilities ?? []) {
+    // Its own middleware could not be read; there is nothing to record.
+    if (capability.unverifiedContract) continue;
+    const own = resolveChain(capability.middleware, `capability "${capability.name}"`);
+    chains[`capability ${capability.name}`] =
+      capability.transports.length > 0 ? [...api, ...own] : own;
+  }
+  return canonicalMiddlewareChains(chains);
+}
+
+/**
+ * Chains sorted by entry point, empty ones left out. A malformed entry in a
+ * hand-edited snapshot keeps its position as a placeholder, so it can never
+ * shorten a chain into a pure append.
+ */
+function canonicalMiddlewareChains(value: unknown): MiddlewareChains {
+  const chains: MiddlewareChains = {};
+  for (const [entry, chain] of Object.entries(asRecord(value)).sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  )) {
+    if (!Array.isArray(chain) || chain.length === 0) continue;
+    chains[entry] = chain.map((item) => {
+      const record = asRecord(item);
+      return typeof record.name === "string" && typeof record.module === "string"
+        ? { name: record.name, module: record.module }
+        : { name: "?", module: "?" };
+    });
+  }
+  return chains;
+}
+
+function withChains(chains: MiddlewareChains): { middlewareChains?: MiddlewareChains } {
+  return Object.keys(chains).length > 0 ? { middlewareChains: chains } : {};
 }
 
 function canonicalWebBotAuth(value: unknown): WebBotAuthSnapshot | undefined {
@@ -617,6 +716,7 @@ function parseSnapshot(contents: string): GraphSnapshot | null {
       // Before format 3 none of these were written; `diffGraphSnapshots` says
       // so rather than reading their absence as the defaults.
       ...canonicalAccess(parsed),
+      ...withChains(canonicalMiddlewareChains(parsed.middlewareChains)),
       constraints: Array.isArray(parsed.constraints) ? parsed.constraints : [],
     };
   } catch {
@@ -673,9 +773,6 @@ export interface CapabilityChange {
     | "effect-changed"
     | "policy-weakened"
     | "policy-strengthened"
-    | "middleware-removed"
-    | "middleware-added"
-    | "middleware-reordered"
     | "mcp-scopes-removed"
     | "mcp-scopes-added"
     | "input-widened"
@@ -687,6 +784,21 @@ export interface CapabilityChange {
   detail: string;
 }
 
+/** A change to the middleware one request entry point runs. */
+export interface MiddlewareChainChange {
+  /** `route <path>`, `notFound`, `api`, or `capability <name>`. */
+  entry: string;
+  from: MiddlewareChainEntry[];
+  to: MiddlewareChainEntry[];
+  /**
+   * Anything but appending after the existing chain: a removal, a reorder, an
+   * entry inserted ahead of an existing one, or a module swapped behind a name.
+   * Any entry may answer the request itself, so each can let a request past a
+   * guard.
+   */
+  loosened: boolean;
+}
+
 export interface GraphDiff {
   addedApi: AppGraphApiRoute[];
   addedConstraints: RouteConstraint[];
@@ -695,14 +807,20 @@ export interface GraphDiff {
   changedApi: ChangedEntry[];
   /**
    * App-level access settings, keyed by their `defineApp()` path:
-   * `middleware.<name>`, `api.middleware`, `api.requireSameOrigin`,
-   * `agents.webBotAuth.*`, `agents.mcp.allowedOrigins`, and
-   * `agents.confirmation.mode`. Empty when `accessUnrecorded`.
+   * `api.requireSameOrigin`, `agents.webBotAuth.*`, `agents.mcp.allowedOrigins`,
+   * and `agents.confirmation.mode`. Empty when `accessUnrecorded`.
    */
   configChanges: FieldChange[];
   /**
+   * Middleware chain changes per entry point present on both sides. Against a
+   * baseline with `accessUnrecorded`, only route and capability chains are
+   * compared, by name.
+   */
+  middlewareChanges: MiddlewareChainChange[];
+  /**
    * The base snapshot predates access recording, so changes to the settings
-   * `configChanges` covers cannot be shown. Never reported as identical.
+   * `configChanges` covers cannot be shown. Unknown, not widened: it does not
+   * set `widensAgentSurface`, but the diff is never reported as identical.
    */
   accessUnrecorded: boolean;
   changedRoutes: ChangedEntry[];
@@ -714,16 +832,16 @@ export interface GraphDiff {
   removedApi: AppGraphApiRoute[];
   removedConstraints: RouteConstraint[];
   removedRoutes: AppGraphRoute[];
-  /** True when any capability change is a widening — the headline for `report`. */
+  /** True when any change is a widening or a weakened guard — the headline for `report`. */
   widensAgentSurface: boolean;
 }
 
+// `middleware` is compared as part of the route's effective chain instead.
 const ROUTE_DIFF_FIELDS = [
   "capabilities",
   "render",
   "hydration",
   "shell",
-  "middleware",
   "file",
   "loaderFile",
   "loaderCache",
@@ -758,6 +876,7 @@ export function diffGraphSnapshots(base: GraphSnapshot, head: GraphSnapshot): Gr
   });
   const accessUnrecorded = base.prachtGraphVersion < ACCESS_RECORDED_SNAPSHOT_VERSION;
   const configChanges = accessUnrecorded ? [] : diffAccess(baseAccess, headAccess);
+  const middlewareChanges = diffMiddlewareChains(base, head, accessUnrecorded);
   const baseMcpEndpoint = base.mcpEndpoint ?? null;
   const headMcpEndpoint = head.mcpEndpoint ?? null;
   const mcpEndpointChange =
@@ -813,6 +932,7 @@ export function diffGraphSnapshots(base: GraphSnapshot, head: GraphSnapshot): Gr
     mcpAuthenticationChange === null &&
     mcpAuthChanges.length === 0 &&
     configChanges.length === 0 &&
+    middlewareChanges.length === 0 &&
     !accessUnrecorded &&
     capabilityChanges.length === 0;
 
@@ -838,6 +958,7 @@ export function diffGraphSnapshots(base: GraphSnapshot, head: GraphSnapshot): Gr
     changedRoutes: routeDiff.changed,
     configChanges,
     identical,
+    middlewareChanges,
     mcpDestructiveChange,
     mcpAuthenticationChange,
     mcpAuthChanges,
@@ -853,8 +974,7 @@ export function diffGraphSnapshots(base: GraphSnapshot, head: GraphSnapshot): Gr
       (baseMcpAuthenticated && !headMcpAuthenticated && headMcpEndpoint !== null) ||
       mcpAuthChanges.some(mcpAuthChangeWeakensGuard) ||
       configChanges.some(configChangeWeakensGuard) ||
-      routeDiff.changed.some(routeChangeWeakensGuard) ||
-      accessUnrecorded,
+      middlewareChanges.some((change) => change.loosened),
   };
 }
 
@@ -872,18 +992,71 @@ function appDefaults(access: AccessSnapshot, snapshot: GraphSnapshot): AppDefaul
   };
 }
 
+/**
+ * Chain changes for every entry point both sides have. A route or capability
+ * that was added or removed is reported as such, not as a chain change, and a
+ * capability whose middleware could not be read on either side is skipped.
+ * Against a baseline that predates chain recording, routes and capabilities
+ * are compared by their own name lists: that is all the baseline holds.
+ */
+function diffMiddlewareChains(
+  base: GraphSnapshot,
+  head: GraphSnapshot,
+  accessUnrecorded: boolean,
+): MiddlewareChainChange[] {
+  const chainsOf = (snapshot: GraphSnapshot): MiddlewareChains =>
+    accessUnrecorded
+      ? nameOnlyChains(snapshot)
+      : canonicalMiddlewareChains(snapshot.middlewareChains);
+  const entryPoints = (snapshot: GraphSnapshot) =>
+    new Set([
+      ...(accessUnrecorded ? [] : ["api", "notFound"]),
+      ...snapshot.routes.map((route) => `route ${route.path}`),
+      ...(snapshot.capabilities ?? []).flatMap((capability) =>
+        capability.unverifiedContract ? [] : [`capability ${capability.name}`],
+      ),
+    ]);
+  const baseChains = chainsOf(base);
+  const headChains = chainsOf(head);
+  const headEntries = entryPoints(head);
+  const changes: MiddlewareChainChange[] = [];
+  for (const entry of [...entryPoints(base)].filter((key) => headEntries.has(key)).sort()) {
+    const from = baseChains[entry] ?? [];
+    const to = headChains[entry] ?? [];
+    const kept = from.filter((item, index) => sameChainEntry(item, to[index]));
+    if (kept.length === from.length && from.length === to.length) continue;
+    changes.push({ entry, from, to, loosened: kept.length !== from.length });
+  }
+  return changes;
+}
+
+function nameOnlyChains(snapshot: GraphSnapshot): MiddlewareChains {
+  const chains: MiddlewareChains = {};
+  const record = (entry: string, names: readonly string[] | undefined) => {
+    chains[entry] = (names ?? []).map((name) => ({ name, module: "" }));
+  };
+  for (const route of snapshot.routes) record(`route ${route.path}`, route.middleware);
+  for (const capability of snapshot.capabilities ?? []) {
+    record(`capability ${capability.name}`, capability.middleware);
+  }
+  return chains;
+}
+
+function sameChainEntry(
+  left: MiddlewareChainEntry | undefined,
+  right: MiddlewareChainEntry | undefined,
+): boolean {
+  return (
+    left !== undefined &&
+    right !== undefined &&
+    left.name === right.name &&
+    left.module === right.module
+  );
+}
+
 /** Field changes between two canonical access snapshots, defaults filled in. */
 function diffAccess(base: AccessSnapshot, head: AccessSnapshot): FieldChange[] {
-  const registry: FieldChange[] = [];
-  const baseModules = base.middlewareModules ?? {};
-  const headModules = head.middlewareModules ?? {};
-  for (const name of sortedUnique([...Object.keys(baseModules), ...Object.keys(headModules)])) {
-    const from = baseModules[name] ?? null;
-    const to = headModules[name] ?? null;
-    if (from !== to) registry.push({ field: `middleware.${name}`, from, to });
-  }
   const effective = (access: AccessSnapshot) => ({
-    "api.middleware": access.apiMiddleware ?? [],
     "api.requireSameOrigin": access.apiRequireSameOrigin !== false,
     "agents.webBotAuth.policy": access.webBotAuth?.policy ?? "observe",
     "agents.webBotAuth.keys": access.webBotAuth?.keys ?? [],
@@ -892,35 +1065,25 @@ function diffAccess(base: AccessSnapshot, head: AccessSnapshot): FieldChange[] {
     "agents.mcp.allowedOrigins": access.mcpAllowedOrigins ?? [],
     "agents.confirmation.mode": access.confirmationMode ?? "token",
   });
-  return [
-    ...registry,
-    ...collectFieldChanges(effective(base), effective(head), [
-      "api.middleware",
-      "api.requireSameOrigin",
-      "agents.webBotAuth.policy",
-      "agents.webBotAuth.keys",
-      "agents.webBotAuth.directories",
-      "agents.webBotAuth.requireComponents",
-      "agents.mcp.allowedOrigins",
-      "agents.confirmation.mode",
-    ] as const),
-  ];
+  return collectFieldChanges(effective(base), effective(head), [
+    "api.requireSameOrigin",
+    "agents.webBotAuth.policy",
+    "agents.webBotAuth.keys",
+    "agents.webBotAuth.directories",
+    "agents.webBotAuth.requireComponents",
+    "agents.mcp.allowedOrigins",
+    "agents.confirmation.mode",
+  ] as const);
 }
 
 /**
  * Whether an app-level setting change lets more requests through: a guard
- * removed, reordered or relaxed, a guard's module swapped, or a new party
- * trusted.
+ * relaxed, or a new party trusted.
  */
 function configChangeWeakensGuard(change: FieldChange): boolean {
   const before = change.from;
   const after = change.to;
-  if (change.field.startsWith("middleware.")) {
-    return typeof before === "string" && typeof after === "string";
-  }
   switch (change.field) {
-    case "api.middleware":
-      return middlewareChainLoosened(stringArray(before), stringArray(after));
     case "agents.webBotAuth.requireComponents":
       return stringArray(before).some(
         (component) => !requireComponentsImply(stringArray(after), component),
@@ -940,23 +1103,6 @@ function configChangeWeakensGuard(change: FieldChange): boolean {
     default:
       return false;
   }
-}
-
-/**
- * Middleware runs in order and any entry may answer the request itself, so
- * only appending after the existing chain is safe: dropping, reordering or
- * inserting ahead of a guard can each let a request past it.
- */
-function middlewareChainLoosened(before: readonly string[], after: readonly string[]): boolean {
-  return before.some((name, index) => after[index] !== name);
-}
-
-function routeChangeWeakensGuard(entry: ChangedEntry): boolean {
-  return entry.changes.some(
-    (change) =>
-      change.field === "middleware" &&
-      middlewareChainLoosened(stringArray(change.from), stringArray(change.to)),
-  );
 }
 
 const AGENT_TRANSPORTS = new Set(["mcp", "webmcp"]);
@@ -1099,35 +1245,8 @@ function diffCapability(
     });
   }
 
-  const droppedMiddleware = base.middleware.filter((name) => !head.middleware.includes(name));
-  const addedMiddleware = head.middleware.filter((name) => !base.middleware.includes(name));
-  const kept = base.middleware.filter((name) => head.middleware.includes(name));
-  // Kept entries out of order, or a new entry ahead of one, can let a request
-  // past a guard that still appears in the list.
-  const reordered = middlewareChainLoosened(kept, head.middleware);
-  if (!guardsUnverified && droppedMiddleware.length > 0) {
-    changes.push({
-      kind: "middleware-removed",
-      capability,
-      severity: "warn",
-      detail: `middleware removed: ${droppedMiddleware.join(", ")}`,
-    });
-  }
-  if (!guardsUnverified && addedMiddleware.length > 0) {
-    changes.push({
-      kind: "middleware-added",
-      capability,
-      severity: reordered ? "warn" : "info",
-      detail: `middleware added: ${addedMiddleware.join(", ")}${reordered ? " (ahead of an existing guard)" : ""}`,
-    });
-  } else if (!guardsUnverified && reordered) {
-    changes.push({
-      kind: "middleware-reordered",
-      capability,
-      severity: "warn",
-      detail: `middleware order [${base.middleware.join(", ")}] → [${head.middleware.join(", ")}]`,
-    });
-  }
+  // Middleware is compared as part of the capability's effective chain, with
+  // `api.middleware` in front of it (`diffMiddlewareChains`).
 
   // A per-tool scope is a token requirement on top of `requiredScopes`; it
   // only means something while the capability is served over MCP, and gaining
@@ -1366,7 +1485,7 @@ export function formatPlanLines(diff: GraphDiff, options: FormatPlanOptions): st
   }
   for (const entry of diff.changedRoutes) {
     lines.push(
-      `${routeChangeWeakensGuard(entry) ? "!" : "~"} route ${entry.path}  ${entry.changes.map(formatFieldChange).join(", ")}${budgetSuffix(budgets, entry.path)}`,
+      `~ route ${entry.path}  ${entry.changes.map(formatFieldChange).join(", ")}${budgetSuffix(budgets, entry.path)}`,
     );
   }
   for (const route of diff.removedRoutes) {
@@ -1393,8 +1512,9 @@ export function formatPlanLines(diff: GraphDiff, options: FormatPlanOptions): st
   if (diff.accessUnrecorded) {
     lines.push(
       "! access baseline unrecorded — the base snapshot predates access recording, so changes to " +
-        "middleware, api.requireSameOrigin and agents trust settings cannot be shown; refresh " +
-        "the baseline with `pracht plan --write` in its own commit first",
+        "api and notFound middleware, middleware modules, api.requireSameOrigin and agents trust " +
+        "settings cannot be shown; refresh the baseline with `pracht plan --write` in its own " +
+        "commit first",
     );
   }
   for (const change of diff.mcpAuthChanges) {
@@ -1405,6 +1525,11 @@ export function formatPlanLines(diff: GraphDiff, options: FormatPlanOptions): st
   for (const change of diff.configChanges) {
     lines.push(
       `${configChangeWeakensGuard(change) ? "!" : "~"} config ${formatFieldChange(change)}`,
+    );
+  }
+  for (const change of diff.middlewareChanges) {
+    lines.push(
+      `${change.loosened ? "!" : "~"} middleware ${change.entry}  ${formatChain(change.from, change.to)} → ${formatChain(change.to, change.from)}`,
     );
   }
   for (const change of diff.capabilityChanges) {
@@ -1431,6 +1556,20 @@ function capabilityChangeMarker(change: CapabilityChange): string {
   if (change.kind === "added") return "+";
   if (change.kind === "removed") return "-";
   return "~";
+}
+
+/** Names in run order; an entry whose module differs on the other side shows it. */
+function formatChain(
+  chain: readonly MiddlewareChainEntry[],
+  other: readonly MiddlewareChainEntry[],
+): string {
+  return `[${chain
+    .map(({ name, module }) =>
+      other.some((entry) => entry.name === name && entry.module !== module)
+        ? `${name} (${module})`
+        : name,
+    )
+    .join(", ")}]`;
 }
 
 function formatMcpEndpointChange(change: FieldChange): string {
@@ -1464,9 +1603,17 @@ export function formatPlanText(diff: GraphDiff, options: FormatPlanOptions): str
   if (diff.identical) {
     return `${header}\n\nNo app graph changes.`;
   }
-  const footer = diff.widensAgentSurface
-    ? "\n\nThis change widens what agents can reach or weakens a guard (! lines)."
-    : "";
+  const footer = [
+    diff.widensAgentSurface
+      ? "This change widens what agents can reach or weakens a guard (! lines)."
+      : "",
+    diff.accessUnrecorded
+      ? "Access changes are unknown: the baseline predates access recording."
+      : "",
+  ]
+    .filter(Boolean)
+    .map((line) => `\n\n${line}`)
+    .join("");
   return `${header}\n\n${lines.join("\n")}${footer}`;
 }
 
@@ -1489,6 +1636,7 @@ export function formatPlanMarkdown(diff: GraphDiff, options: FormatPlanOptions):
     countLabel(diff.mcpAuthenticationChange ? 1 : 0, "MCP authentication change"),
     countLabel(diff.mcpAuthChanges.length, "MCP OAuth policy change"),
     countLabel(diff.configChanges.length, "access config change"),
+    countLabel(diff.middlewareChanges.length, "middleware chain change"),
     countLabel(diff.capabilityChanges.length, "capability change"),
   ]
     .filter(Boolean)
@@ -1498,8 +1646,11 @@ export function formatPlanMarkdown(diff: GraphDiff, options: FormatPlanOptions):
   const warning = diff.widensAgentSurface
     ? "> ⚠️ **This change widens what agents can reach or weakens a guard.**"
     : "";
+  const unknown = diff.accessUnrecorded
+    ? "> ⚠️ **Access changes are unknown: the baseline predates access recording.**"
+    : "";
 
-  return [heading, "", summary ? `${summary}.` : "", warning, "```diff", ...lines, "```"]
+  return [heading, "", summary ? `${summary}.` : "", warning, unknown, "```diff", ...lines, "```"]
     .filter((line, index) => line !== "" || index === 1)
     .join("\n");
 }

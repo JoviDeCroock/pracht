@@ -25,9 +25,15 @@ function writeAccessManifest(
   {
     apiMiddleware = [],
     authModule = "./middleware/auth.ts",
+    // The registry entry's source text, when it is not an import of `authModule`.
+    authRef,
+    capabilityMiddleware = [],
     confirmation = "token",
+    groupMiddleware = [],
     keys = "[]",
+    notFoundMiddleware = [],
     policy = "observe",
+    routeMiddleware = [],
     scopes = [],
   },
 ) {
@@ -35,8 +41,13 @@ function writeAccessManifest(
   writeProjectFile(appDir, "src/middleware/other.ts", PASS_THROUGH);
   writeProjectFile(
     appDir,
+    "src/routes/not-found.tsx",
+    "export function Component() {\n  return <main>Not found</main>;\n}\n",
+  );
+  writeProjectFile(
+    appDir,
     "src/routes.ts",
-    `import { defineApp, route } from "@pracht/core";
+    `import { defineApp, group, route } from "@pracht/core";
 
 export const app = defineApp({
   agents: {
@@ -49,9 +60,20 @@ export const app = defineApp({
   shells: { app: () => import("./shells/app.tsx") },
   middleware: {
     audit: () => import("./middleware/audit.ts"),
-    auth: () => import(${JSON.stringify(authModule)}),
+    ${authRef === null ? "" : `auth: ${authRef ?? `() => import(${JSON.stringify(authModule)})`},`}
   },
-  routes: [route("/dashboard", () => import("./routes/dashboard.tsx"), { shell: "app" })],
+  notFound: {
+    component: () => import("./routes/not-found.tsx"),
+    middleware: ${JSON.stringify(notFoundMiddleware)},
+  },
+  routes: [
+    group({ middleware: ${JSON.stringify(groupMiddleware)} }, [
+      route("/dashboard", () => import("./routes/dashboard.tsx"), {
+        shell: "app",
+        middleware: ${JSON.stringify(routeMiddleware)},
+      }),
+    ]),
+  ],
 });
 `,
   );
@@ -67,6 +89,7 @@ export default defineCapability({
   input: { type: "object", properties: {}, additionalProperties: false },
   output: { type: "object" },
   expose: { mcp: ${scopes.length > 0 ? `{ scopes: ${JSON.stringify(scopes)} }` : "true"} },
+  middleware: ${JSON.stringify(capabilityMiddleware)},
   run: () => ({}),
 });
 `,
@@ -96,10 +119,10 @@ describe("@pracht/cli plan access-relevant app config", () => {
       authModule: "./middleware/other.ts",
     });
     const loosened = plan(appDir);
-    expect(loosened).toContain(
-      "! config middleware.auth: ./middleware/auth.ts → ./middleware/other.ts",
-    );
-    expect(loosened).toContain("! config api.middleware: [auth, audit] → [audit, auth]");
+    const swapped = "[auth (./middleware/auth.ts), audit] → [audit, auth (./middleware/other.ts)]";
+    expect(loosened).toContain(`! middleware api  ${swapped}`);
+    // Capability dispatch runs `api.middleware` first, so its chain moved too.
+    expect(loosened).toContain(`! middleware capability notes.search  ${swapped}`);
     expect(loosened).toContain("! config agents.webBotAuth.policy: require → observe");
     expect(loosened).toContain("! capability notes.search  MCP scopes removed: notes:read");
     expect(loosened).toContain("weakens a guard (! lines)");
@@ -108,9 +131,11 @@ describe("@pracht/cli plan access-relevant app config", () => {
     expect(json.diff.widensAgentSurface).toBe(true);
     expect(json.diff.accessUnrecorded).toBe(false);
     expect(json.diff.configChanges).toEqual([
-      { field: "middleware.auth", from: "./middleware/auth.ts", to: "./middleware/other.ts" },
-      { field: "api.middleware", from: ["auth", "audit"], to: ["audit", "auth"] },
       { field: "agents.webBotAuth.policy", from: "require", to: "observe" },
+    ]);
+    expect(json.diff.middlewareChanges.map(({ entry, loosened }) => [entry, loosened])).toEqual([
+      ["api", true],
+      ["capability notes.search", true],
     ]);
 
     // Restoring the policy and the scope tightens: reported, but not as a
@@ -140,7 +165,7 @@ describe("@pracht/cli plan access-relevant app config", () => {
     // What the CLI wrote before it recorded access config: format 2, none of it.
     const snapshotPath = join(appDir, ".pracht/app-graph.json");
     const snapshot = JSON.parse(readFileSync(snapshotPath, "utf-8"));
-    for (const field of ["middlewareModules", "apiMiddleware", "webBotAuth", "confirmationMode"]) {
+    for (const field of ["middlewareChains", "webBotAuth", "confirmationMode"]) {
       expect(snapshot).toHaveProperty(field);
       delete snapshot[field];
     }
@@ -155,12 +180,81 @@ describe("@pracht/cli plan access-relevant app config", () => {
     expect(text).toContain("`pracht plan --write` in its own commit first");
 
     const json = JSON.parse(plan(appDir, "--json"));
+    // Unknown, not widened: nothing here is known to be looser.
     expect(json.diff).toMatchObject({
       accessUnrecorded: true,
       identical: false,
-      widensAgentSurface: true,
+      widensAgentSurface: false,
     });
+    expect(text).toContain("Access changes are unknown: the baseline predates access recording.");
+    expect(text).not.toContain("weakens a guard");
     expect(json.staleSnapshot).toBe(true);
+  }, 180_000);
+
+  it("compares the middleware chain each request entry point runs", () => {
+    const appDir = createRepoTempDir("pracht-cli-plan-access-chains-");
+    writeInspectableManifestApp(appDir);
+    const base = {
+      capabilityMiddleware: ["auth"],
+      groupMiddleware: ["auth"],
+      notFoundMiddleware: ["auth"],
+      routeMiddleware: ["audit"],
+    };
+    writeAccessManifest(appDir, base);
+    runCli(["plan", "--write"], { cwd: appDir });
+    const snapshot = JSON.parse(readFileSync(join(appDir, ".pracht/app-graph.json"), "utf-8"));
+    const auth = { name: "auth", module: "./middleware/auth.ts" };
+    const audit = { name: "audit", module: "./middleware/audit.ts" };
+    expect(snapshot.middlewareChains).toEqual({
+      "capability notes.search": [auth],
+      notFound: [auth],
+      // Group middleware runs ahead of the route's own.
+      "route /dashboard": [auth, audit],
+    });
+    initializeGitRepo(appDir);
+
+    // An `api.middleware` entry runs ahead of the capability's own guard;
+    // the not-found page loses its guard; the route's guard moves behind
+    // `audit` by moving from the group to the route.
+    writeAccessManifest(appDir, {
+      apiMiddleware: ["audit"],
+      capabilityMiddleware: ["auth"],
+      routeMiddleware: ["audit", "auth"],
+    });
+    const text = plan(appDir);
+    expect(text).toContain("~ middleware api  [] → [audit]");
+    expect(text).toContain("! middleware capability notes.search  [auth] → [audit, auth]");
+    expect(text).toContain("! middleware notFound  [auth] → []");
+    expect(text).toContain("! middleware route /dashboard  [auth, audit] → [audit, auth]");
+    expect(text).toContain("weakens a guard (! lines)");
+
+    // Appending after the existing chain is not a loosening.
+    writeAccessManifest(appDir, { ...base, notFoundMiddleware: ["auth", "audit"] });
+    const appended = plan(appDir);
+    expect(appended).toContain("~ middleware notFound  [auth] → [auth, audit]");
+    expect(appended).not.toContain("weakens a guard");
+  }, 180_000);
+
+  it("refuses a middleware chain entry that resolves to no module", () => {
+    const appDir = createRepoTempDir("pracht-cli-plan-access-unset-mw-");
+    writeInspectableManifestApp(appDir);
+    writeAccessManifest(appDir, {
+      authRef: "process.env.PRACHT_TEST_UNSET_MIDDLEWARE!",
+      groupMiddleware: ["auth"],
+    });
+    const unset = runCliStatus(["plan", "--write"], { cwd: appDir });
+    expect(unset.status).not.toBe(0);
+    expect(`${unset.stdout}${unset.stderr}`).toContain(
+      "Cannot resolve the middleware chain of route /dashboard: defineApp({ middleware.auth }) is undefined, not a module path.",
+    );
+    expect(existsSync(join(appDir, ".pracht/app-graph.json"))).toBe(false);
+
+    // A registry entry removed while a chain still runs it is refused too.
+    writeAccessManifest(appDir, { authRef: null, notFoundMiddleware: ["auth"] });
+    const removed = runCliStatus(["plan", "--write"], { cwd: appDir });
+    expect(removed.status).not.toBe(0);
+    expect(`${removed.stdout}${removed.stderr}`).toContain(`Unknown middleware "auth"`);
+    expect(existsSync(join(appDir, ".pracht/app-graph.json"))).toBe(false);
   }, 180_000);
 
   it("refuses to record a Web Bot Auth key the verifier could not use", () => {

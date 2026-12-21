@@ -104,14 +104,33 @@ export function trustedDirectoryOrigins(directories: readonly string[] | undefin
  */
 export async function staticKeyBindings(
   keys: readonly WebBotAuthStaticKey[] | undefined,
-): Promise<{ kid: string; x: string; agent: string | null }[]> {
-  const bindings = new Map<string, { kid: string; x: string; agent: string | null }>();
+): Promise<StaticKeyBinding[]> {
+  const bindings = new Map<string, StaticKeyBinding>();
+  for await (const binding of staticKeyCandidates(keys)) {
+    if (!bindings.has(binding.kid)) bindings.set(binding.kid, binding);
+  }
+  return [...bindings.values()];
+}
+
+interface StaticKeyBinding {
+  kid: string;
+  x: string;
+  agent: string | null;
+}
+
+/**
+ * Each configured static key with the `keyid` it answers to, in configured
+ * order, skipping entries without key material. The kid falls back to the
+ * key's JWK thumbprint, computed only when the caller reaches that entry.
+ */
+async function* staticKeyCandidates(
+  keys: readonly WebBotAuthStaticKey[] | undefined,
+): AsyncGenerator<StaticKeyBinding> {
   for (const key of keys ?? []) {
     if (typeof key.x !== "string" || key.x === "") continue;
     const kid = key.kid ?? (await ed25519JwkThumbprint(key.x));
-    if (!bindings.has(kid)) bindings.set(kid, { kid, x: key.x, agent: key.agent ?? null });
+    yield { kid, x: key.x, agent: key.agent ?? null };
   }
-  return [...bindings.values()];
 }
 const ED25519_JWK_X_RE = /^[A-Za-z0-9_-]{43}$/;
 
@@ -384,12 +403,8 @@ async function resolveStaticKey(
   keys: WebBotAuthStaticKey[] | undefined,
   keyId: string,
 ): Promise<ResolvedAgentKey | null> {
-  for (const key of keys ?? []) {
-    if (typeof key.x !== "string" || key.x === "") continue;
-    const kid = key.kid ?? (await ed25519JwkThumbprint(key.x));
-    if (kid === keyId) {
-      return { keyId, x: key.x, agent: key.agent ?? null };
-    }
+  for await (const { kid, x, agent } of staticKeyCandidates(keys)) {
+    if (kid === keyId) return { keyId, x, agent };
   }
   return null;
 }

@@ -552,10 +552,6 @@
   "mcpEndpoint": "/mcp",
   "mcpAuthenticated": false,
   "mcpAuth": null,
-  "middlewareModules": {
-    "auth": "./middleware/auth.ts",
-    "rateLimit": "./middleware/rate-limit.ts"
-  },
   "webBotAuth": {
     "directories": [],
     "keys": [
@@ -569,6 +565,50 @@
     "requireComponents": []
   },
   "confirmationMode": "human",
+  "middlewareChains": {
+    "capability projects.create": [
+      {
+        "name": "rateLimit",
+        "module": "./middleware/rate-limit.ts"
+      }
+    ],
+    "capability projects.deploy": [
+      {
+        "name": "rateLimit",
+        "module": "./middleware/rate-limit.ts"
+      }
+    ],
+    "route /app": [
+      {
+        "name": "auth",
+        "module": "./middleware/auth.ts"
+      }
+    ],
+    "route /app/approvals": [
+      {
+        "name": "auth",
+        "module": "./middleware/auth.ts"
+      }
+    ],
+    "route /app/audit": [
+      {
+        "name": "auth",
+        "module": "./middleware/auth.ts"
+      }
+    ],
+    "route /app/projects/:projectId": [
+      {
+        "name": "auth",
+        "module": "./middleware/auth.ts"
+      }
+    ],
+    "route /app/settings": [
+      {
+        "name": "auth",
+        "module": "./middleware/auth.ts"
+      }
+    ]
+  },
   "constraints": [
     {
       "kind": "require-middleware",

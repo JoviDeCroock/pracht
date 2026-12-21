@@ -224,20 +224,20 @@ git add .pracht/app-graph.json
 Pracht plan (base: origin/main)
 
 + route /pricing  render=isg  shell=public  middleware=[]
-~ route /app/billing  middleware: [auth] → [auth, audit]
+~ middleware route /app/billing  [auth] → [auth, audit]
 - api   /api/legacy-webhook
 ! capability notes.purge  now exposed via mcp — reachable by agents
-! config api.middleware: [auth] → []
+! middleware api  [auth] → []
 + constraint require-middleware /app/**  middleware=["auth"]
 ```
 
-The diff lists only the routes, API endpoints, capabilities, constraints, and app-level access settings (`api` and `agents` in `defineApp()`) that changed. `--markdown` formats it for a PR comment.
+The diff lists only what changed: routes, API endpoints, capabilities, constraints, access settings (`api` and `agents` in `defineApp()`), and middleware chains, each in run order for a route, the `notFound` page, API routes, or a capability. `--markdown` formats it for a PR comment.
 
 `pracht verify` fails when the committed snapshot is stale and tells you to run `pracht plan --write`.
 
-Access settings are recorded as `pracht dev` resolves them, so review two things in the code diff: values that depend on the build mode (`requireSameOrigin: !import.meta.env.PROD`), and edits inside a middleware module whose path is unchanged.
+Access settings are recorded as `pracht dev` resolves them, so review two things in the code diff: build-mode-dependent values (`requireSameOrigin: !import.meta.env.PROD`), and edits inside an unchanged middleware module.
 
-Against a snapshot from before access settings were recorded, the plan prints `! access baseline unrecorded` (`diff.accessUnrecorded`) instead of no changes. Commit a fresh `pracht plan --write` on its own first.
+Against a snapshot from before access settings were recorded, the plan prints `! access baseline unrecorded` (`diff.accessUnrecorded`) and says access changes are unknown. Commit a fresh `pracht plan --write` on its own first.
 
 ### Lines marked `!`
 
@@ -246,7 +246,7 @@ A `!` marks a change that widened what agents can reach or weakened a guard:
 - a new exposure
 - a `destructive` capability reclassified out of the confirmation flow
 - an `agentPolicy` or `agents.webBotAuth.policy` downgraded from `require`, judged by the policy each capability actually enforces
-- middleware dropped, reordered, or inserted ahead of a guard (on a route, a capability, or `api.middleware`), or a middleware name pointed at another module
+- a middleware chain entry dropped, reordered, inserted ahead of another, or pointed at another module
 - a removed `requiredScopes` entry, or a per-tool `expose.mcp.scopes` entry that no longer applies
 - a newly trusted party: an OAuth authorization server, a Web Bot Auth directory, an `agents.mcp.allowedOrigins` entry, or a Web Bot Auth key with a new `kid`, `agent`, or `x`
 - `api.requireSameOrigin` turned off, `agents.confirmation.mode` switched away from `"human"`, or a looser Web Bot Auth `requireComponents`

@@ -241,13 +241,14 @@ export function createCapabilityHost<TContext = Record<string, unknown>>(
 
   const timeoutMs = resolveHostTimeoutMs(options.loaderTimeoutMs);
   const exposeErrors = options.exposeErrors ?? false;
-  const requireSameOrigin = options.requireSameOrigin ?? true;
-  // Read for truthiness per request, so `0` would quietly turn the check off.
-  if (typeof requireSameOrigin !== "boolean") {
+  // Read for truthiness per request, so `0` or `null` would quietly turn the
+  // check off. Only an omitted option takes the default.
+  if (options.requireSameOrigin !== undefined && typeof options.requireSameOrigin !== "boolean") {
     throw new Error(
-      `createCapabilityHost({ requireSameOrigin }) must be a boolean, got ${JSON.stringify(requireSameOrigin)}.`,
+      `createCapabilityHost({ requireSameOrigin }) must be a boolean, got ${JSON.stringify(options.requireSameOrigin)}.`,
     );
   }
+  const requireSameOrigin = options.requireSameOrigin ?? true;
   const securityHeaders = options.securityHeaders ?? true;
   const mcpPath = resolveMcpEndpoint(agents);
 

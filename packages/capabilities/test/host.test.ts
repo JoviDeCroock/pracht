@@ -377,7 +377,7 @@ describe("createCapabilityHost request budget", () => {
     },
   );
 
-  it.each([0, "", "false"])("rejects requireSameOrigin %j at construction", (value) => {
+  it.each([0, "", "false", null])("rejects requireSameOrigin %j at construction", (value) => {
     expect(() =>
       createCapabilityHost({
         capabilities: { "notes.search": searchCapability() },

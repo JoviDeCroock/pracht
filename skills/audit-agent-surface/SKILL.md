@@ -207,11 +207,12 @@ A non-zero `plan` exit means "cannot answer": quote the error.
 | --- | --- |
 | `baseResolved: null` with `baseStatus` `no-snapshot` / `not-a-repo` | No baseline: report "cannot answer" with the status; do not run `plan --write` |
 | `staleSnapshot: true` | The committed snapshot lags the code; report the comparison as unreliable |
-| `diff.accessUnrecorded: true` | The base snapshot predates access recording: report middleware and `agents` trust changes as "cannot answer" and judge them from `git diff <target-ref> -- src` per Step 2 |
+| `diff.accessUnrecorded: true` | The base snapshot predates access recording: report `api.middleware`, `notFound` middleware, middleware module paths, and `agents` trust changes as "cannot answer" and judge them from `git diff <target-ref> -- src` per Step 2. It does not set `widensAgentSurface` |
 | `diff.widensAgentSurface` | Headline answer |
-| `diff.capabilityChanges[]` with `severity: "warn"` | New exposure, destructive reclassification, downgraded effective `agentPolicy`, dropped or reordered middleware, a per-tool MCP scope no longer required anywhere, loosened input schema |
+| `diff.capabilityChanges[]` with `severity: "warn"` | New exposure, destructive reclassification, downgraded effective `agentPolicy`, a per-tool MCP scope no longer required anywhere, loosened input schema |
+| `diff.middlewareChanges[]` with `loosened: true` | The chain a route, the `notFound` page, API routes, or a capability runs (`api.middleware` first for a served capability) lost an entry, was reordered, gained one ahead of an existing entry, or now runs another module under the same name |
 | `diff.mcpEndpointChange`, `mcpDestructiveChange`, `mcpAuthenticationChange`, `mcpAuthChanges` | Endpoint enabled, destructive switch, OAuth removed, required scope removed, new trusted issuer |
-| `diff.configChanges[]` on a `!` line | A `middleware.<name>` module swapped, `api.middleware` dropped or reordered, `api.requireSameOrigin` off, `agents.webBotAuth.policy` relaxed from `require`, a new or changed Web Bot Auth key or directory, a `requireComponents` entry no longer implied, a new `agents.mcp.allowedOrigins` entry, `agents.confirmation.mode` no longer `human` |
+| `diff.configChanges[]` on a `!` line | `api.requireSameOrigin` off, `agents.webBotAuth.policy` relaxed from `require`, a new or changed Web Bot Auth key or directory, a `requireComponents` entry no longer implied, a new `agents.mcp.allowedOrigins` entry, `agents.confirmation.mode` no longer `human` |
 
 Re-judge every changed guard per Step 2, and report every widening with
 before/after. `plan` records settings with their development-mode values and

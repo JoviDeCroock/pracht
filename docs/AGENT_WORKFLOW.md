@@ -44,11 +44,11 @@ do" has a canonical answer that is not the raw code diff.
 
   ```
   + route /pricing  render=isg  shell=public  middleware=[]  (4.2kb gz / 25.0kb limit)
-  ~ route /dashboard  middleware: [auth] → [auth, audit]
+  ~ middleware route /dashboard  [auth] → [auth, audit]
   - route /legacy
   + api   /api/webhooks/stripe  methods=[POST]
   ! capability notes.purge  now exposed via mcp — reachable by agents
-  ! config api.middleware: [auth] → []
+  ! middleware api  [auth] → []
   ~ capability notes.search  HTTP path /api/capabilities/notes/search → /api/search
   + constraint require-middleware /app/**  middleware=["auth"]
   ```
@@ -56,7 +56,7 @@ do" has a canonical answer that is not the raw code diff.
 - Capability lines answer the question a route diff cannot: **did this change
   widen what agents can reach?** A `!` marks a widening — a new exposure, a
   `destructive` capability reclassified out of the confirmation flow, an
-  `agentPolicy` downgraded from `require`, middleware dropped, or an input schema
+  `agentPolicy` downgraded from `require`, or an input schema
   that now accepts more than it did (a dropped `required` field, an opened
   `additionalProperties`, a raised or removed bound, including nested ones like
   `input.limit: maximum raised (50 → 5000)`). Narrowings and removals stay quiet.
@@ -77,10 +77,23 @@ do" has a canonical answer that is not the raw code diff.
   only while the capability stays on the `mcp` transport, and a dropped scope
   is `!` only when `agents.mcp.auth.requiredScopes` no longer requires it.
 
+- Middleware is compared per request entry point, as the chain the runtime
+  runs (`GraphSnapshot.middlewareChains`, built by
+  `effectiveMiddlewareChains`): `route <path>` with group middleware ahead of
+  the route's own, `notFound`, `api` for every API route, and
+  `capability <name>`, which is `api.middleware` followed by the capability's
+  own chain when it is served over HTTP or MCP (both dispatch through
+  `handleCapabilityRequest`) and its own chain alone when it is private. Each
+  entry carries its registered module path. A chain entry whose name is
+  unregistered or whose module is not a non-empty string fails graph
+  resolution with an error naming the entry point and the middleware.
+  `middleware` lines (`GraphDiff.middlewareChanges`) cover entry points both
+  sides have; added or removed routes and capabilities, and capabilities
+  whose contract could not be read, are left to their own lines.
+
 - App-level access settings that no route or capability entry carries are
   `config` lines (`GraphDiff.configChanges`, `FieldChange`s keyed by their
-  `defineApp()` path): `middleware.<name>` (the registry's module path),
-  `api.middleware`, `api.requireSameOrigin`,
+  `defineApp()` path): `api.requireSameOrigin`,
   `agents.webBotAuth.{policy,keys,directories,requireComponents}`,
   `agents.mcp.allowedOrigins`, and `agents.confirmation.mode`. They live in
   the snapshot as `AccessSnapshot`, built by one function
@@ -94,22 +107,27 @@ do" has a canonical answer that is not the raw code diff.
   drift. `plan` fails on key material the verifier could not use (an unset
   env var) instead of recording it as absent.
 
-- A `!` on a config line marks a dropped guard or a newly trusted party:
-  a middleware name whose module path changed, a middleware chain (API, route
-  or capability) that is not the old chain with entries appended, the
-  same-origin check off, `require` relaxed, a required component no longer
-  implied, `human` confirmation dropped, or a key, directory or browser origin
-  not trusted before. A key counts as new when its kid, agent label or `x`
-  differs. Middleware implementation changes behind an unchanged path, and
-  values that depend on the build mode (the graph server runs in development
-  mode), are outside the graph.
+- A `middleware` line is `!` unless the new chain is the old one, entry for
+  entry (name and module), with entries appended: a removal, a reorder, an
+  entry inserted ahead of an existing one, or a module swapped behind a name
+  can each let a request past a guard. A `!` on a config line marks a dropped
+  guard or a newly trusted party: the same-origin check off, `require`
+  relaxed, a required component no longer implied, `human` confirmation
+  dropped, or a key, directory or browser origin not trusted before. A key
+  counts as new when its kid, agent label or `x` differs. Middleware
+  implementation changes behind an unchanged path, and values that depend on
+  the build mode (the graph server runs in development mode), are outside the
+  graph.
 
 - Snapshot format 3 (`ACCESS_RECORDED_SNAPSHOT_VERSION`) is the first that
-  records access config. Against an older base, `diffGraphSnapshots` sets
-  `accessUnrecorded`, emits no `configChanges`, prints an
-  `! access baseline unrecorded` line, and never reports `identical`; the
-  version bump also marks every older committed snapshot stale, so upgrading
-  apps refresh it once. Not tracked yet:
+  records access config and middleware chains. Against an older base,
+  `diffGraphSnapshots` sets `accessUnrecorded`, emits no `configChanges`,
+  compares only route and capability middleware, by name, prints an
+  `! access baseline unrecorded` line, and never reports `identical`. Unknown
+  is not widened: `accessUnrecorded` alone leaves `widensAgentSurface` false,
+  and the text footer and markdown callout say access changes are unknown
+  instead. The version bump also marks every older committed snapshot stale,
+  so upgrading apps refresh it once. Not tracked yet:
   `webBotAuth.clockSkewSeconds` / `maxLifetimeSeconds` and
   `agents.confirmation.ttlSeconds` / `singleUse`.
 
