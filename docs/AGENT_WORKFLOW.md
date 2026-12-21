@@ -148,7 +148,8 @@ matching the `getStaticPaths` stub (`/blog/:slug` → `/blog/example-slug`).
 
 Generated tests import `@playwright/test`. Existing Playwright apps already
 have that dependency; when `--test` forces a smoke test in an app without it,
-the generator prints the install step (`pnpm add -D @playwright/test`).
+the generator prints the install step for the app's package manager
+(for example `pnpm add -D @playwright/test`).
 
 The point: every LLM-authored route arrives with a falsifiable claim attached.
 "The route exists and renders" is proven by CI, not asserted in a PR description.
