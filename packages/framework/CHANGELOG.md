@@ -1,5 +1,17 @@
 # @pracht/core
 
+## 1.2.0
+
+### Minor Changes
+
+- [#562](https://github.com/JoviDeCroock/pracht/pull/562) [`f771a8a`](https://github.com/JoviDeCroock/pracht/commit/f771a8af6753b4e5391ee5af45560d212bb13d78) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - `PrachtRuntimeProvider` now documents its props and how to render it outside the app, such as in component tests, and exports its props type as `PrachtRuntimeProviderProps`.
+
+### Patch Changes
+
+- [#560](https://github.com/JoviDeCroock/pracht/pull/560) [`7ca1ea9`](https://github.com/JoviDeCroock/pracht/commit/7ca1ea98d0c3930160efc88feb1199751aa29532) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - A non-boolean `api.requireSameOrigin` or `createCapabilityHost({ requireSameOrigin })` now throws, instead of a falsy value such as `0` silently turning the same-origin check off.
+- Updated dependencies [[`7ca1ea9`](https://github.com/JoviDeCroock/pracht/commit/7ca1ea98d0c3930160efc88feb1199751aa29532)]:
+  - @pracht/capabilities@1.2.0
+
 ## 1.1.0
 
 ### Minor Changes

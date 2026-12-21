@@ -1,5 +1,12 @@
 # @pracht/vite-plugin
 
+## 1.2.0
+
+### Patch Changes
+
+- Updated dependencies [[`7ca1ea9`](https://github.com/JoviDeCroock/pracht/commit/7ca1ea98d0c3930160efc88feb1199751aa29532)]:
+  - @pracht/capabilities@1.2.0
+
 ## 1.1.0
 
 ### Minor Changes

@@ -1,5 +1,11 @@
 # @pracht/adapter-vercel
 
+## 1.1.0
+
+### Minor Changes
+
+- [#561](https://github.com/JoviDeCroock/pracht/pull/561) [`96d889f`](https://github.com/JoviDeCroock/pracht/commit/96d889fe331d9741b53c96121ad22649b7428a4e) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - `vercelAdapter({ images: true })` writes Vercel's Image Optimization config, so images using `vercelLoader` from `@pracht/image` load on deploy instead of returning 404.
+
 ## 1.0.0
 
 ### Major Changes
