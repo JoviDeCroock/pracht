@@ -21,6 +21,8 @@ npm create pracht@latest my-app
 
 **[Documentation](https://pracht.resynapse.dev/docs)** · [Quick start](https://pracht.resynapse.dev/docs/getting-started) · [Why pracht](https://pracht.resynapse.dev/docs/why-pracht) · [Example app tour](https://pracht.resynapse.dev/docs/demo-comparison) · [llms.txt](https://pracht.resynapse.dev/llms.txt)
 
+[Try one search in the browser and over MCP](https://pracht.resynapse.dev/docs/demo-comparison#try-the-same-search-in-a-browser-and-an-agent) with the Launchpad example.
+
 Connect your coding agent to the docs: `claude mcp add --transport http pracht-docs https://pracht.resynapse.dev/mcp`
 
 ## Why pracht

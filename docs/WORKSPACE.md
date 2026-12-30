@@ -11,6 +11,13 @@ Node scripts in `packages/start/src/index.js`. It demonstrates a build-time
 loader by reading the heading back from `dist/client/index.html`. The CLI
 reference covers optional flags and other targets.
 
+## Launchpad search demo
+
+`pnpm --dir examples/showcase agent --search api` compares the HTTP and MCP
+results against a running showcase. Keep its input and limit in sync with
+`SearchPanel` in `examples/showcase/src/routes/playground.tsx`. The public
+example app tour uses the API summary of Beacon in the seed data.
+
 ## Toolchain
 
 | Pin | Where | Value |

@@ -1,6 +1,6 @@
 ---
 title: Example app tour
-lead: A tour of Launchpad, a SaaS example that mixes render modes, two shells, auth middleware, and Markdown content negotiation.
+lead: Run the same project search in a browser and through MCP, then explore how Launchpad renders each route.
 ---
 
 Launchpad is the pracht showcase app: a fictional product-management SaaS with
@@ -11,6 +11,34 @@ mode.
 Open the deployed app at
 [showcase-ten-eosin.vercel.app](https://showcase-ten-eosin.vercel.app/) while
 you read. The source is in `examples/showcase` in the pracht repository.
+
+## Try the same search in a browser and an agent
+
+From a checkout of [pracht](https://github.com/JoviDeCroock/pracht), start Launchpad locally.
+
+```sh
+pnpm install
+pnpm build
+pnpm --dir examples/showcase dev
+```
+
+Open `/playground` on the local server. In the **projects.search** panel, leave
+`api` in the search box and click **Search**. Beacon matches because its summary
+mentions an API.
+
+In a second terminal at the repository root, run the signed demo agent against
+the same server. If Vite chose another port, append `--url` and the URL it printed.
+
+```sh
+pnpm --dir examples/showcase agent --search api
+```
+
+The agent sends the browser's input to the HTTP endpoint and calls the
+`projects_search` tool at `/mcp`. It compares the complete results and prints
+the matching projects. Try `atlas` in both places to match a project by name.
+The `--search` option stops before the demo's write operations.
+
+All three calls use [one search implementation](https://github.com/JoviDeCroock/pracht/blob/main/examples/showcase/src/capabilities/projects-search.ts).
 
 ## Routes and render modes
 

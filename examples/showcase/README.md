@@ -23,6 +23,14 @@ pnpm report                         # PR summary with the same verification secr
 pnpm inspect                        # the capability graph, with schemas
 ```
 
+## Compare one search
+
+With `pnpm dev` running, open `/playground` and search for `api`. In another
+terminal in `examples/showcase`, run `pnpm agent --search api`. Both the HTTP
+endpoint and the MCP tool return Beacon, the same project you see in the
+browser. Try `pnpm agent --search "marketing site"` to find Atlas. This mode
+stops after the two reads. The full tour below also creates and deploys a project.
+
 ## The two-minute tour
 
 1. **`/`** — the pitch, and the four surfaces one contract serves.
