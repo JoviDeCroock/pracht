@@ -1,5 +1,22 @@
 # @pracht/cli
 
+## 1.20.0
+
+### Minor Changes
+
+- [#560](https://github.com/JoviDeCroock/pracht/pull/560) [`519393a`](https://github.com/JoviDeCroock/pracht/commit/519393ae5543c0ae5efeafc215475eacf45002d6) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - `pracht plan` now reports loosened middleware chains on every page route, the not-found page, API routes, and capabilities, plus `api.requireSameOrigin`, Web Bot Auth trust, `agents.mcp.allowedOrigins`, `agents.confirmation.mode`, and per-tool MCP scopes, marking each with `!`. The snapshot format moves to version 3, so `pracht verify` reports every committed `.pracht/app-graph.json` as stale until you run `pracht plan --write`; commit that refresh on its own, because a plan against an older snapshot prints `! access baseline unrecorded` instead of judging access changes.
+
+### Patch Changes
+
+- [#559](https://github.com/JoviDeCroock/pracht/pull/559) [`e0ead79`](https://github.com/JoviDeCroock/pracht/commit/e0ead79ed306fd14f9c0fa6e2d23260fc6ceab45) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - CLI install hints (from `pracht generate`, `pracht preview`, `pracht doctor`/`verify`, and missing optional dependencies) now print the command for the app's package manager instead of always suggesting npm.
+
+- [#560](https://github.com/JoviDeCroock/pracht/pull/560) [`519393a`](https://github.com/JoviDeCroock/pracht/commit/519393ae5543c0ae5efeafc215475eacf45002d6) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - The bundled `audit-agent-surface` skill reads middleware chain, Web Bot Auth, and per-tool MCP scope changes from `pracht plan` instead of telling agents to diff the source for them.
+
+- [#562](https://github.com/JoviDeCroock/pracht/pull/562) [`f771a8a`](https://github.com/JoviDeCroock/pracht/commit/f771a8af6753b4e5391ee5af45560d212bb13d78) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - The `scaffold-tests` skill now tells agents that `PrachtRuntimeProvider` does not supply `useShellData()` or `useNavigate()`, so generated component tests stop asserting on them.
+- Updated dependencies [[`7ca1ea9`](https://github.com/JoviDeCroock/pracht/commit/7ca1ea98d0c3930160efc88feb1199751aa29532), [`f771a8a`](https://github.com/JoviDeCroock/pracht/commit/f771a8af6753b4e5391ee5af45560d212bb13d78)]:
+  - @pracht/core@1.2.0
+  - @pracht/capabilities@1.2.0
+
 ## 1.19.1
 
 ### Patch Changes
