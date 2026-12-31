@@ -1,5 +1,13 @@
 # @pracht/query
 
+## 0.2.1
+
+### Patch Changes
+
+- [#563](https://github.com/JoviDeCroock/pracht/pull/563) [`feb9b7f`](https://github.com/JoviDeCroock/pracht/commit/feb9b7fd9d2d61b010ca5b844c2b414c021c2528) Thanks [@JoviDeCroock](https://github.com/JoviDeCroock)! - `@pracht/query` now accepts Preact 11 as a peer, so it installs into a new project without a peer-dependency conflict.
+- Updated dependencies [[`7ca1ea9`](https://github.com/JoviDeCroock/pracht/commit/7ca1ea98d0c3930160efc88feb1199751aa29532)]:
+  - @pracht/capabilities@1.2.0
+
 ## 0.2.0
 
 ### Minor Changes
