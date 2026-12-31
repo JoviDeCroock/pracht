@@ -4,6 +4,7 @@
  *
  *   node scripts/agent.mjs                        # against http://localhost:5173
  *   node scripts/agent.mjs --url https://…        # against a deployment
+ *   node scripts/agent.mjs --search api           # compare HTTP and MCP without writing
  *   node scripts/agent.mjs --unsigned             # no signature: watch the policy bite
  *   node scripts/agent.mjs --keys                 # print the public key to pin
  *
@@ -18,6 +19,7 @@
  */
 
 import { createHash, createPrivateKey, createPublicKey, sign as edSign } from "node:crypto";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 
 const AGENT_DOMAIN = "demo-agent.launchpad";
 const SEED_PHRASE = "pracht-showcase-demo-agent-v1";
@@ -39,17 +41,19 @@ const keyId = createHash("sha256")
 
 // --- argv -------------------------------------------------------------------
 
-const args = process.argv.slice(2);
-const flag = (name) => args.includes(name);
-const value = (name, fallback) => {
-  const index = args.indexOf(name);
-  return index !== -1 && args[index + 1] ? args[index + 1] : fallback;
-};
+const { values } = parseArgs({
+  options: {
+    url: { type: "string", default: "http://localhost:5173" },
+    unsigned: { type: "boolean" },
+    keys: { type: "boolean" },
+    search: { type: "string" },
+  },
+});
 
-const baseUrl = value("--url", "http://localhost:5173").replace(/\/$/, "");
-const signed = !flag("--unsigned");
+const baseUrl = values.url.replace(/\/$/, "");
+const signed = !values.unsigned;
 
-if (flag("--keys")) {
+if (values.keys) {
   console.log(JSON.stringify({ x: publicJwk.x, agent: AGENT_DOMAIN, keyId }, null, 2));
   process.exit(0);
 }
@@ -178,6 +182,30 @@ console.log(
   ),
 );
 console.log();
+
+if (values.search !== undefined) {
+  // Match the playground's useCapability("projects.search") call.
+  const input = { query: values.search, limit: 5 };
+  console.log(`  Search for ${JSON.stringify(input.query)} at ${baseUrl}/playground`);
+  const http = await call("projects.search", input);
+  const mcp = await rpc("tools/call", { name: "projects_search", arguments: input });
+  report("HTTP projects.search", http);
+  report("MCP  projects_search", mcp);
+
+  if (!http.ok || !mcp.ok || !Array.isArray(http.data?.projects)) process.exit(1);
+  if (!isDeepStrictEqual(http.data, mcp.data)) {
+    console.error("  The two searches returned different results.");
+    process.exit(1);
+  }
+
+  console.log(`  Both returned ${http.data.count} project(s)`);
+  for (const project of http.data.projects) {
+    console.log(
+      `  • ${JSON.stringify(project.name)} — ${project.status} (${project.deploys} deploys)`,
+    );
+  }
+  process.exit(0);
+}
 
 report("agent.whoami", await call("agent.whoami"));
 report("agent.brief (require policy)", await call("agent.brief"));
